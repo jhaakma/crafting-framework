@@ -22,6 +22,12 @@ local config = require("CraftingFramework.config")
 ---@field material string **Required.** The id of either a Crafting Framework Material, or an object id. Using an object id will register it as its own Material where the object itself is the only item in the list.
 ---@field count number *Default*: `1`. The required amount of the material.
 
+---@class CraftingFramework.Recipe.dataCallback.params
+---@field reference tes3reference? The reference that was crafted (for placed objects)
+---@field item tes3item? The item that was crafted (for carryable items)
+---@field materialsUsed table<string, number> The materials used in the craft, with the material id as key and the amount as value
+---@field resultAmount number? The amount of the crafted item (for carryable items)
+
 
 ---@class CraftingFramework.Recipe.containerConfig : CarryableContainer.containerConfig
 ---@field itemId? string This is provided by the recipe and should not be set manually
@@ -49,8 +55,9 @@ local config = require("CraftingFramework.config")
 ---@field soundId nil|string Provide a sound ID (for a sound registered in the CS) that will be played when the craftable is crafted
 ---@field soundPath nil|string Provide a custom sound path that will be played when an craftable is crafted
 ---@field soundType nil|CraftingFramework.Craftable.SoundType Determines the crafting sound used, using sounds from the framework or added by interop. These include: "fabric", "wood", "leather", "rope", "straw", "metal" and "carve."
+---@field deconstructionSoundPath nil|string Provide a custom sound path that will be played when an craftable is deconstructed
 ---@field materialRecovery nil|number The percentage of materials used to craft the item that will be recovered. Overrides the default amount set in the Crafting Framework MCM
----@field maxSteepness nil|number The max angle a crafted object will be oriented to while repositioning
+---@field maxSteepness nil|number **Positioning Config** The max angle a crafted object will be oriented to while repositioning. Consider using PositioningConfig.register() for better organization.
 ---@field resultAmount nil|number The amount of the item to be crafted
 ---@field scale nil|number *Default*: `1.0`. The scale the item will be set to when placed.
 ---@field recoverEquipmentMaterials nil|boolean When set to true, and the craftable is an armor or weapon item, equipping it when it has 0 condition will destroy it and salvage its materials
@@ -69,12 +76,12 @@ local config = require("CraftingFramework.config")
 ---@field additionalUI nil|fun(self: CraftingFramework.Indicator, parent: tes3uiElement) A function that adds additional UI elements to the tooltip.
 ---@field craftedOnly nil|boolean **Default true** If true, the object must be crafted in order have the functionality and tooltips registered by the recipe. If false, any object of this type will have the position menu and tooltips etc applied. You should only set this to false for objects that are unique to your mod.
 ---@field keepMenuOpen nil|boolean **Default false** If true, the menu will not close after the object is crafted. This is useful for objects that have additional options in the menu.
----@field placementSetting nil|CraftingFramework.Positioner.PlacementSetting **Default "default"** Determines the placement setting used by the positioner. This can be used to override the default placement setting for a specific recipe.
----@field blockPlacementSettingToggle nil|boolean **Default false** If true, the placement setting toggle will be disabled for this recipe. This is useful for recipes that have a specific placement setting.
----@field pinToWall nil|boolean **Default false** If true, the object will be pinned to the wall when placed. This is useful for objects that are intended to be placed on walls.
----@field floats nil|boolean **Default false** If true, the object will float when placed. This is useful for objects that are intended to be placed in water.
----@field floatOffset nil|number **Default 0** The offset from the water level that the object will float at. This is useful for objects that are intended to float at a specific height in water.
-
+---@field placementSetting nil|CraftingFramework.Positioner.PlacementSetting **Positioning Config** Determines the placement setting used by the positioner. Consider using PositioningConfig.register() for better organization.
+---@field blockPlacementSettingToggle nil|boolean **Positioning Config** If true, the placement setting toggle will be disabled. Consider using PositioningConfig.register() for better organization.
+---@field pinToWall nil|boolean **Positioning Config** If true, the object will be pinned to the wall when placed. Consider using PositioningConfig.register() for better organization.
+---@field floats nil|boolean **Positioning Config** If true, the object will float when placed. Consider using PositioningConfig.register() for better organization.
+---@field floatOffset nil|number **Positioning Config** The offset from the water level that the object will float at. Consider using PositioningConfig.register() for better organization.
+---@field noMenu nil|boolean **Default false** If true, activating the crafted object will not do anything. Alternatively use activateCallback.
 
 local MaterialRequirementSchema = {
     name = "MaterialRequirement",

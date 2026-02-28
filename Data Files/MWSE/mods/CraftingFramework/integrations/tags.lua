@@ -27,7 +27,9 @@ local traders = {
     "berwen",
     "Sky_iRe_KW_Tivela",
     "Sky_iRe_VS_Sorri",
+    "Sky_qRe_DSE_Secucius",
     "TR_m3_Hamal",
+    "TR_m7_Atestas Cinti",
 }
 
 TagManager.addIds{

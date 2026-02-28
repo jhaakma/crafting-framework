@@ -98,10 +98,26 @@ local function registerMCM()
         variable = mwse.mcm.createTableVariable{ id = "quickModifierHotkey", table = mcmConfig },
     }
 
+    page:createKeyBinder{
+        label = "Assign Swap Up Axis Hotkey",
+        description = "Toggle the mesh up axis while positioning. Default: Z",
+        allowCombinations = false,
+        variable = mwse.mcm.createTableVariable{ id = "keybindSwapUpAxis", table = mcmConfig },
+    }
+
     page:createYesNoButton{
         label = "Enable Infinite Storage",
         description = "Enable this to allow carryable containers to store an infinite amount of items. This will not effect previously placed containers",
         variable = mwse.mcm.createTableVariable{ id = "enableInfiniteStorage", table = config.mcm },
+    }
+
+    page:createSlider{
+        label = "Snap Search Radius: %s",
+        description = "Set the maximum distance for snap point matching. Default: 20.",
+        min = 5,
+        max = 100,
+        step = 10,
+        variable = mwse.mcm.createTableVariable{ id = "snapSearchRadius", table = mcmConfig },
     }
 end
 event.register("modConfigReady", registerMCM)

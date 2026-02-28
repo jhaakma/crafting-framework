@@ -17,6 +17,7 @@ local CarryableContainer = require("CraftingFramework.carryableContainers.compon
 ---@field itemData tes3itemData? The item data to remove
 
 ---@class CraftingFramework.MaterialStorage.data
+---@field id? string The unique identifier for this material storage
 ---@field ids? table<string, boolean>
 ---@field isStorage? fun(self: CraftingFramework.MaterialStorage, reference: tes3reference): boolean A callback that returns true if the given reference is a storage container. Required if `ids` is not defined
 ---@field getMaterials? fun(self: CraftingFramework.MaterialStorage, reference: tes3reference): CraftingFramework.MaterialStorage.storedMaterial[] A callback that returns a list of materials stored in the given reference. Required if MaterialStorage is not a container
@@ -29,6 +30,7 @@ local CarryableContainer = require("CraftingFramework.carryableContainers.compon
 --- are available
 ---@class CraftingFramework.MaterialStorage : CraftingFramework.MaterialStorage.data
 local MaterialStorage = {
+    ---@type CraftingFramework.MaterialStorage[]
     registeredMaterialStorages = {}
 }
 
@@ -53,6 +55,7 @@ function MaterialStorage:new(data)
     setmetatable(materialStorage, self)
     self.__index = self
     table.insert(MaterialStorage.registeredMaterialStorages, materialStorage)
+    logger:debug("Registered MaterialStorage: %s", materialStorage.id or "<no id>")
     return materialStorage
 end
 

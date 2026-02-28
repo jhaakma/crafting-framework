@@ -366,7 +366,7 @@ end
 ---Process all merchants in a given cell
 ---@param cell tes3cell
 function MerchantManager:processMerchantsInCell(cell)
-    for ref in cell:iterateReferences() do
+    for ref in cell:iterateReferences{ tes3.objectType.npc, tes3.objectType.creature} do
         self:processMerchant(ref)
     end
 end

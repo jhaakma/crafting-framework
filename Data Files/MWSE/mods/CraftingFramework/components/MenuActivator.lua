@@ -1,4 +1,5 @@
 local CraftingMenu = require("CraftingFramework.components.CraftingMenu")
+local LiveCraftingMenu = require("CraftingFramework.components.LiveCrafting.LiveCraftingMenu")
 local Recipe = require("CraftingFramework.components.Recipe")
 local Util = require("CraftingFramework.util.Util")
 local log = Util.createLogger("MenuActivator")
@@ -54,6 +55,7 @@ local log = Util.createLogger("MenuActivator")
 ---@field doesTimePass? fun(self: CraftingFramework.MenuActivator):boolean *Default*: `nil`. If set, when this function returns true, any recipes with a timeTaken field will take time to craft.
 ---@field defaultCraftTime? number If set, any recipes that don't have a timeTaken field will take this amount of time to craft.
 ---@field defaultCraftSoundType? string If set, any recipes that don't have a craftSound field will use this sound when crafting.
+---@field useLiveCrafting? boolean *Default*: `false`. If set to true, this menu activator will use the live crafting mode with HUD navigation instead of the standard menu. Only works with placeable recipes.
 
 ---@class CraftingFramework.MenuActivator : CraftingFramework.MenuActivator.data This object is usually used to represent a Crafting Station. It can be a carriable or a static Station.
 ---@field recipes CraftingFramework.Recipe[] A list of recipes that will appear (if known) when the menu is activated.
@@ -87,6 +89,7 @@ local MenuActivator = {
             showCategoriesButton = { type = "boolean", default = true, required = false },
             showFilterButton = { type = "boolean", default = true, required = false },
             showSortButton = { type = "boolean", default = true, required = false },
+            useLiveCrafting = { type = "boolean", default = false, required = false },
         }
     },
     registeredMenuActivators = {}
@@ -191,8 +194,16 @@ function MenuActivator:openMenu()
         end
     end
     if knowsRecipe then
-        local menu = CraftingMenu:new(self)
-        menu:openCraftingMenu()
+        -- Check if we should use live crafting mode
+        if self.useLiveCrafting then
+            log:debug("Opening Live Crafting Menu")
+            local menu = LiveCraftingMenu:new(self)
+            menu:open()
+        else
+            -- Standard menu mode
+            local menu = CraftingMenu:new(self)
+            menu:openCraftingMenu()
+        end
     else
         tes3.messageBox("You don't know any recipes")
     end

@@ -120,7 +120,7 @@ end
 ---Gets a list of tool IDs. Only guaranteed to include items that are in teh player's inventory.
 ---@return table<string, true>
 function Tool:getToolIds()
-    log:debug("getToolIds for tool %s", self:getName())
+    log:trace("getToolIds for tool %s", self:getName())
     local ids = {}
     if self.ids and table.size(self.ids) > 0 then
         table.copy(self.ids, ids)
@@ -134,7 +134,7 @@ function Tool:getToolIds()
         end
         table.copy(requirementIds, ids)
     end
-    log:debug("getToolIds(): Returning ids: %s", table.concat(table.keys(ids), ", "))
+    log:trace("getToolIds(): Returning ids: %s", table.concat(table.keys(ids), ", "))
     return ids
 end
 

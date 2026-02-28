@@ -20,7 +20,11 @@ local states = {
     active = "textures\\CraftingFramework\\decal_white.dds",
     ground =  "textures\\CraftingFramework\\decal_green.dds",
     free =  "textures\\CraftingFramework\\decal_blue.dds",
-    drop = "textures\\CraftingFramework\\decal_pink.dds",
+    snap =  "textures\\CraftingFramework\\decal_pink.dds",
+    wall = "textures\\CraftingFramework\\decal_pink.dds",
+    drop = "textures\\CraftingFramework\\decal_yellow.dds",
+    smart =  "textures\\CraftingFramework\\decal_green.dds",
+    align =  "textures\\CraftingFramework\\decal_green.dds",
 }
 
 local textures = {}

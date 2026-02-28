@@ -6,7 +6,7 @@ inside an inventory.
 ---@class ItemInstance
 ---@field item tes3item
 ---@field dataHolder tes3itemData|table
----@field reference tes3reference?
+---@field reference tes3reference|nil
 ---@field data table
 ---@field logger mwseLogger
 ---@field _dataKey string
@@ -17,7 +17,6 @@ local ItemInstance = {}
 ---@field reference tes3reference?
 ---@field item tes3item|tes3object?
 ---@field itemData tes3itemData?
----@field owner tes3reference?
 ---@field logger mwseLogger?
 
 ---@param e ItemInstance.new.params?
@@ -33,7 +32,7 @@ function ItemInstance:new(e)
     itemInstance.dataHolder = e.itemData or e.reference --[[@as table]]
     itemInstance.id = itemInstance.item.id:lower()
     itemInstance.logger = e.logger or require("logging.logger").new{
-        name = "ItemInstance",
+        moduleName = "ItemInstance",
         level = "DEBUG",
     }
     -- reference data

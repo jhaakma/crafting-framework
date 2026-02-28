@@ -10,7 +10,8 @@ local logger = Util.createLogger("Indicator")
 ---@field objectId string The object id to register the indicator for
 ---@field name? string The name to display in the tooltip.
 ---@field craftedOnly? boolean If true, the indicator will only show if the object is crafted.
----@field additionalUI? fun(self: CraftingFramework.Indicator, parent: tes3uiElement) A function that adds additional UI elements to the tooltip.
+---@field additionalUI? fun(self: CraftingFramework.Indicator, parent: tes3uiElement)|fun(self: CraftingFramework.Indicator, parent: tes3uiElement)[] A function or array of functions that add additional UI elements to the tooltip.
+---@field _additionalUICallbacks? fun(self: CraftingFramework.Indicator, parent: tes3uiElement)[] Internal array of additionalUI callbacks.
 
 ---@class CraftingFramework.Indicator : CraftingFramework.Indicator.data
 ---@field reference? tes3reference
@@ -25,11 +26,41 @@ Indicator.registeredObjects = {}
 ---@param data CraftingFramework.Indicator.data
 function Indicator.register(data)
     logger:assert(type(data.objectId) == "string" , "data.objectId is required")
-    if Indicator.registeredObjects[data.objectId:lower()] then
+    local objectIdLower = data.objectId:lower()
+
+    local registrationData = Indicator.registeredObjects[objectIdLower]
+    if registrationData then
         logger:warn("Indicator.register: %s is already registered", data.objectId)
-        table.copy(data, Indicator.registeredObjects[data.objectId:lower()])
+        -- Copy other fields from data to existing registration
+        for key, value in pairs(data) do
+            if key ~= "additionalUI" and key ~= "objectId" then
+                registrationData[key] = value
+            end
+        end
     else
-        Indicator.registeredObjects[data.objectId:lower()] = data
+        registrationData = table.copy(data)
+        Indicator.registeredObjects[objectIdLower] = registrationData
+    end
+
+    -- Handle additionalUI: combine multiple callbacks into an internal array
+    if data.additionalUI then
+        registrationData._additionalUICallbacks = registrationData._additionalUICallbacks or {}
+
+        -- Add new callback(s) to the internal array
+        if type(data.additionalUI) == "function" then
+            table.insert(registrationData._additionalUICallbacks, data.additionalUI)
+        elseif type(data.additionalUI) == "table" then
+            for _, callback in ipairs(data.additionalUI) do
+                table.insert(registrationData._additionalUICallbacks, callback)
+            end
+        end
+
+        -- Create/update wrapper function to call all callbacks
+        registrationData.additionalUI = function(indicator, parent)
+            for _, callback in ipairs(indicator._additionalUICallbacks) do
+                callback(indicator, parent)
+            end
+        end
     end
 
     logger:debug("Registered %s as Indicator", data.objectId)
@@ -44,6 +75,7 @@ function Indicator:new(e)
     if not data then return end
     if not (data.name or data.additionalUI) then return end
     local indicator = table.copy(data)
+    ---@cast indicator CraftingFramework.Indicator
     indicator.item = object
     indicator.dataHolder = e.itemData or e.reference
     indicator.reference = e.reference

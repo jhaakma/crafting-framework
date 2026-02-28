@@ -71,11 +71,17 @@ config.mcmDefault = {
     keybindModeCycle = {
         keyCode = tes3.scanCode.lAlt
     },
+    keybindSwapUpAxis = {
+        keyCode = tes3.scanCode.z
+    },
     quickModifierHotkey = {
         keyCode = tes3.scanCode.lShift
     },
     defaultMaterialRecovery = 75,
+    snappingEnabled = true,
+    snapSearchRadius = 50,
 }
+
 config.save = function(newConfig)
     inMemConfig = newConfig
     mwse.saveConfig(config.configPath, inMemConfig)
@@ -97,7 +103,7 @@ config.mcm = setmetatable({}, {
 
 local persistentDefault = {
     knownRecipes = {},
-    placementSetting = 'ground',
+    placementSetting = 'align',
 }
 
 config.persistent = setmetatable({}, {

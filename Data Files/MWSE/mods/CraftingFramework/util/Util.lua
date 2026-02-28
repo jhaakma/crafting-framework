@@ -2,18 +2,18 @@
 local Util = {}
 local config = require("CraftingFramework.config")
 
----@type table<string, mwseLogger>
+---@type table<string, CFLogger>
 Util.loggers = {}
 do --logger
     local logLevel = config.mcm.logLevel
-    local logger = require("logging.logger")
+    local CFLogger = require("CraftingFramework.components.logger")
     --[[
         Creates a logger with the given service name.
         The service name will be prefixed with the mod name.
     ]]
     Util.createLogger = function(serviceName)
-        local logger = logger.new{
-            name = string.format("%s: %s", config.static.modName, serviceName),
+        local logger = CFLogger.new{
+            name = serviceName,
             logLevel = logLevel,
             includeTimestamp = true
         }
@@ -172,6 +172,17 @@ function Util.isQuickModifierDown()
     return ic:isKeyDown(quickModifier.keyCode)
 end
 
+---@class CraftingFramework.Util.Keybind
+---@field keyCode tes3.scanCode
+---@field isShiftDown boolean
+---@field isAltDown boolean
+---@field isControlDown boolean
+---@field isSuperDown boolean
+
+---Check if the given keybind is currently being pressed
+---@param pressed CraftingFramework.Util.Keybind | keyDownEventData
+---@param expected CraftingFramework.Util.Keybind
+---@return boolean
 function Util.isKeyPressed(pressed, expected)
     return (
         pressed.keyCode == expected.keyCode

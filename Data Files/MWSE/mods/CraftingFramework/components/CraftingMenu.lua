@@ -1,5 +1,6 @@
 local Material = require("CraftingFramework.components.Material")
 local MaterialStorage = require("CraftingFramework.components.MaterialStorage")
+local PreviewPane = require("CraftingFramework.components.PreviewPane")
 local Util = require("CraftingFramework.util.Util")
 local log = Util.createLogger("CraftingMenu")
 
@@ -24,8 +25,12 @@ local log = Util.createLogger("CraftingMenu")
 ---@field categories CraftingFramework.CraftingMenu.category[] The categories in the menu
 ---@field currentFilter CraftingFramework.MenuActivator.Filter The current filter
 ---@field currentSorter CraftingFramework.MenuActivator.Sorter The current sorter
+---@field previewPane CraftingFramework.PreviewPane? The preview pane instance
 local CraftingMenu = {
 }
+
+---@type CraftingFramework.CraftingMenu?
+local activeMenu
 
 ---@class CraftingMenu.uiids
 local uiids = {
@@ -59,8 +64,6 @@ local uiids = {
     cancelButton = "Crafting_Menu_CancelButton",
     searchBar = "Crafting_Menu_SearchBar",
 }
-local m1 = tes3matrix33.new()
-local m2 = tes3matrix33.new()
 
 ---@param menuActivator  CraftingFramework.MenuActivator
 function CraftingMenu:new(menuActivator)
@@ -78,6 +81,12 @@ function CraftingMenu:closeMenu()
     local menu = tes3ui.findMenu(uiids.craftingMenu)
     if menu then
         log:debug("Destroying Menu")
+        -- Clean up preview pane before destroying menu
+        if self.previewPane then
+            self.previewPane:destroy()
+            self.previewPane = nil
+        end
+        activeMenu = nil
         menu:destroy()
         ---@diagnostic disable-next-line
         tes3.worldController.flagMenuMode = true
@@ -294,14 +303,6 @@ local menuButtons = {
     },
 }
 
-
-function CraftingMenu:removeCollision(sceneNode)
-    for node in Util.traverseRoots{sceneNode} do
-        if node:isInstanceOfType(tes3.niType.RootCollisionNode) then
-            node.appCulled = true
-        end
-    end
-end
 
 function CraftingMenu:toggleButtonDisabled(button, isVisible, isDisabled)
     button.visible = isVisible
@@ -616,12 +617,16 @@ function CraftingMenu:getRecipeForMaterial(material)
     for _, recipe in ipairs(self.recipes) do
         log:trace("Checking recipe %s. Craftable ID: %s", recipe.craftable:getName(), recipe.craftable.id)
         if material:itemIsMaterial(recipe.craftable.id) then
-            log:trace("Recipe %s is craftable", recipe.craftable:getName())
-            return recipe
+            if recipe:meetsAllRequirements() then
+                log:trace("Recipe %s is craftable", recipe.craftable:getName())
+                return recipe
+            end
         end
     end
     log:trace("No recipe found for material %s", material:getName())
 end
+
+
 
 ---@param materialReq CraftingFramework.MaterialRequirement
 function CraftingMenu:createMaterialButton(materialReq, list)
@@ -637,17 +642,20 @@ function CraftingMenu:createMaterialButton(materialReq, list)
 
     local hasIngredient = material:checkHasIngredient(materialReq.count) == true
     local materialRecipe = self:getRecipeForMaterial(material)
-    local canCraftMaterial = materialRecipe and materialRecipe:meetsAllRequirements()
 
     requirement.color = hasIngredient and tes3ui.getPalette("normal_color")
-        or canCraftMaterial and tes3ui.getPalette("active_color")
+        or materialRecipe and tes3ui.getPalette("active_color")
         or tes3ui.getPalette("disabled_color")
+
+    requirement.widget.state = hasIngredient and tes3.uiState.normal
+        or materialRecipe and tes3.uiState.active
+        or tes3.uiState.disabled
 
     --if you click on a material and that material is craftable, go to that recipe in the recipe list
 
     if materialRecipe then
         log:trace("Material %s is craftable, adding on-click", material:getName())
-        if canCraftMaterial and not hasIngredient then
+        if not hasIngredient then
             requirement.text = requirement.text .. " (Click to craft)"
 
             requirement:register("mouseClick", function()
@@ -742,229 +750,28 @@ function CraftingMenu:updateDescriptionPane()
 end
 
 
----@param recipe CraftingFramework.Recipe
----@return craftingFrameworkRotationAxis
-local function getRotationAxis(recipe, isSheathMesh)
-    local item = recipe:getItem()---@type tes3object|tes3clothing|nil
-    if not item then return 'z' end
-    local rotationObjectTypes = {
-        [tes3.objectType.weapon] = 'y',
-        [tes3.objectType.ammunition] = 'y',
-        [tes3.objectType.lockpick] = 'y',
-        [tes3.objectType.probe] = 'y',
-    }
-    local clothingSlots = {
-        [tes3.clothingSlot.amulet] = 'y'
-    }
-    local armorSlots = {
-       -- [tes3.armorSlot.cuirass] = 'y',
-    }
-    if item.objectType == tes3.objectType.weapon and isSheathMesh then
-        return '-y'
-    elseif recipe.craftable.rotationAxis then
-        return recipe.craftable.rotationAxis
-    elseif rotationObjectTypes[item.objectType] then
-        return rotationObjectTypes[item.objectType]
-    elseif item.objectType == tes3.objectType.clothing and clothingSlots[item.slot] then
-        return clothingSlots[item.slot]
-    elseif item.objectType == tes3.objectType.armor and armorSlots[item.slot] then
-        return armorSlots[item.slot]
-    else
-        return 'z'
-    end
-end
-
-
-function CraftingMenu:updatePreviewPaneImage()
-    timer.frame.delayOneFrame(function()
-        local craftingMenu = tes3ui.findMenu(uiids.craftingMenu)
-        if not craftingMenu then return end
-        local previewBlock = craftingMenu:findChild(uiids.nifPreviewBlock)
-        if not previewBlock then
-            log:error("Preview Block not found")
-            return
-        end
-
-        log:assert(type(self.selectedRecipe.previewImage) == "string", "No preview image found")
-        local previewImage = previewBlock:createImage{
-            id = uiids.previewImage,
-            path = self.selectedRecipe.previewImage
-        }
-        previewImage.width = self.previewWidth
-        previewImage.height = self.previewHeight
-        previewImage.absolutePosAlignX = 0
-        previewImage.absolutePosAlignY = 0
-        previewImage.scaleMode = true
-        previewBlock:updateLayout()
-        craftingMenu:updateLayout()
-    end)
-end
-
-local rotationAxis = 'z'
-function CraftingMenu:updatePreviewPaneMesh(craftingMenu, previewBlock)
-    local item = self.selectedRecipe:getItem() --[[@as tes3misc]]
-    if item == nil and not self.selectedRecipe.previewMesh then
-        log:debug("No item or preview mesh, nothing to render")
-        return
-    end
-    --[[
-        Morrowind UI has a weird bug where if a mesh does not have t1wo parent
-            niNodes above the trishape, it will be rendered incorrectly.
-
-        To get around this, we create the UI Nif with an empty niNode, then
-            attach the object's mesh as a child of that.
-    ]]
-    local nif = previewBlock:createNif{ id = uiids.nif, path = "craftingFramework\\empty.nif"}
-    if not nif then
-        log:error("No nif found")
-        return
-    end
-
-    local mesh = self.selectedRecipe.previewMesh or (item and item.mesh)
-    if not mesh then
-        log:error("No mesh found")
-        return
-    end
-
-    local isSheathMesh = false
-    --Get sheath mesh if item is a weapon
-    if item and item.objectType == tes3.objectType.weapon then
-        local sheathMesh = mesh:sub(1, -5) .. "_sh.nif"
-        if tes3.getFileExists("meshes\\" .. sheathMesh) then
-            mesh = sheathMesh
-            isSheathMesh = true
-        end
-    end
-
-    --Avoid popups/CTDs if the mesh is missing.
-    if not tes3.getFileExists(string.format("Meshes\\%s", mesh)) then
-        log:error("Mesh does not exist: %s", mesh)
-        return
-    end
-    log:debug("Loading mesh: %s", mesh)
-    local childNif = tes3.loadMesh(mesh, false)
-    log:debug("Mesh loaded: %s", childNif)
-    if not childNif then
-        log:error("No child nif found")
-        return
-    end
-
-    --Update the layout so the sceneNode becomes available
-    craftingMenu:updateLayout()
-    local node = nif.sceneNode ---@type any
-    --Attach the object's mesh to the empty niNode
-    node:attachChild(childNif)
-
-    --Remove parts of the mesh that fuck with bounding box calculations
-    Util.removeLight(node)
-    self:removeCollision(node)
-    node:update()
-
-    --get size from bounding box. This still sucks for autogenerated bounding boxes
-    local maxDimension
-    local bb = node:createBoundingBox(node.scale)
-    local height = bb.max.z - bb.min.z
-    local width = bb.max.y - bb.min.y
-    local depth = bb.max.x - bb.min.x
-    maxDimension = math.max(width, depth, height)
-
-    local targetHeight = 160
-    node.scale = targetHeight / maxDimension
-    if self.selectedRecipe.craftable.previewScale then
-        node.scale = node.scale * self.selectedRecipe.craftable.previewScale
-    end
-    do --add properties
-        ---@diagnostic disable-next-line: undefined-field
-        local vertexColorProperty = niVertexColorProperty.new()
-        vertexColorProperty.name = "vcol yo"
-        vertexColorProperty.source = 2
-        node:attachProperty(vertexColorProperty)
-
-        ---@diagnostic disable-next-line: undefined-global
-        local zBufferProperty = niZBufferProperty.new()
-        zBufferProperty.name = "zbuf yo"
-        zBufferProperty:setFlag(true, 0)
-        zBufferProperty:setFlag(true, 1)
-        node:attachProperty(zBufferProperty)
-    end
-
-    do --Apply rotation
-        rotationAxis = getRotationAxis(self.selectedRecipe, isSheathMesh)
-        local offset = -20
-        if rotationAxis == 'x' then
-            m1:toRotationZ(math.rad(-15))
-            local lowestPoint = bb.min.x * node.scale
-            offset = offset - lowestPoint
-            m2:toRotationY(math.rad(90))
-        elseif rotationAxis == 'y' then
-            m1:toRotationZ(math.rad(-15))
-            local lowestPoint = bb.min.y * node.scale
-            offset = offset - lowestPoint
-            m2:toRotationX(math.rad(270))
-        elseif rotationAxis == 'z' then
-            m1:toRotationX(math.rad(-15))
-            local lowestPoint = bb.min.z * node.scale
-            offset = offset - lowestPoint
-            m2:toIdentity()
-        --Vertically flipped
-        elseif rotationAxis == '-x' then
-            m1:toRotationZ(math.rad(15))
-            local lowestPoint = bb.max.x * node.scale
-            offset = offset + lowestPoint
-            m2:toRotationY(math.rad(-90))
-        elseif rotationAxis == '-y' then
-            m1:toRotationZ(math.rad(15))
-            local lowestPoint = bb.max.y * node.scale
-            offset = offset + lowestPoint
-            m2:toRotationX(math.rad(90))
-        elseif rotationAxis == '-z' then
-            m1:toRotationX(math.rad(15))
-            local lowestPoint = bb.max.z * node.scale
-            offset = offset + lowestPoint
-            m2:toIdentity()
-        end
-        node.translation.z = node.translation.z + offset + self.selectedRecipe.craftable.previewHeight
-        node.rotation = node.rotation * m1:copy() * m2:copy()
-    end
-    node.appCulled = false
-    node:updateProperties()
-    node:update()
-end
-
-
 function CraftingMenu:updatePreviewPane()
     log:debug("Updating preview pane")
-    local craftingMenu = tes3ui.findMenu(uiids.craftingMenu)
-    if not craftingMenu then
-        log:debug("No crafting menu found")
+    if not self.previewPane then
+        log:error("PreviewPane not initialized")
         return
     end
     if not self.selectedRecipe then
         log:debug("No selected recipe")
+        self.previewPane:updatePreview(nil)
         return
     end
-    local previewBlock = craftingMenu:findChild(uiids.nifPreviewBlock)
-    if not self.selectedRecipe:hasPreview() then
-        log:debug("No result or preview mesh, hiding preview pane")
 
-        if previewBlock then
-            previewBlock.visible = false
-        end
-        return
-    end
-    --nifPreviewBLock
-    if not previewBlock then
-        log:debug("No nif preview block found")
-        return
-    end
-    previewBlock:destroyChildren()
+    ---@type CraftingFramework.PreviewPane.PreviewData
+    local previewData = {
+        previewImage = self.selectedRecipe.previewImage,
+        previewMesh = self.selectedRecipe.previewMesh,
+        item = self.selectedRecipe:getItem(),
+        rotationAxis = self.selectedRecipe.craftable.rotationAxis,
+        previewHeight = self.selectedRecipe.craftable.previewHeight or 0,
+    }
 
-    if self.selectedRecipe.previewImage then
-        self:updatePreviewPaneImage()
-    else
-        self:updatePreviewPaneMesh(craftingMenu, previewBlock)
-    end
-    previewBlock:updateLayout()
+    self.previewPane:updatePreview(previewData)
 end
 
 function CraftingMenu:updateButtons()
@@ -1058,8 +865,7 @@ function CraftingMenu:populateCategoryList(recipes, parent)
                 button.text = "- " .. recipe.craftable:getName()
                 local canCraft = recipe:meetsAllRequirements()
                 if not canCraft then
-                    button.color = tes3ui.getPalette("disabled_color")
-                    button.widget.idle = tes3ui.getPalette("disabled_color")
+                    button.widget.state = tes3.uiState.disabled
                 end
             end
         end
@@ -1188,27 +994,7 @@ function CraftingMenu:populateRecipeList()
 end
 
 
-local function rotateNif(e)
-    local menu = tes3ui.findMenu(uiids.craftingMenu)
-    if not menu then
-        event.unregister("enterFrame", rotateNif)
-        return
-    end
-    local nif = menu:findChild(uiids.nif)
-    if nif and nif.sceneNode then
-        local node = nif.sceneNode
-        if rotationAxis == 'x' or rotationAxis == '-x' then
-            m2:toRotationX(math.rad(15) * e.delta)
-        elseif rotationAxis == 'y' or rotationAxis == '-y' then
-            m2:toRotationY(math.rad(15) * e.delta)
-        elseif rotationAxis == 'z' or rotationAxis == '-z' then
-            m2:toRotationZ(math.rad(15) * e.delta)
-        end
 
-        node.rotation = node.rotation * m2
-        node:update()
-    end
-end
 
 function CraftingMenu:resourceSorter(a, b)
 	return a.name:lower() < b.name:lower()
@@ -1265,22 +1051,18 @@ function CraftingMenu:createSearchBar(parent)
 end
 
 function CraftingMenu:createPreviewPane(parent)
-    local previewBorder = parent:createThinBorder{ id = uiids.previewBorder }
-    --previewBorder.width = self.previewWidth
-    previewBorder.flowDirection = "top_to_bottom"
-    previewBorder.widthProportional= 1
-    previewBorder.autoHeight = true
-    previewBorder.childAlignX = 0.5
-    --previewBorder.absolutePosAlignX = 0
+    local border= parent:createThinBorder()
+    border.widthProportional = 1.0
+    border.autoHeight = true
+    border.autoWidth = true
 
-    local previewBlock = previewBorder:createBlock{ id = uiids.nifPreviewBlock }
-    --previewBlock.width = self.previewWidth
-    previewBlock.width = self.previewWidth
-    previewBlock.height = self.previewHeight
+    self.previewPane = PreviewPane:new({
+        width = self.previewWidth,
+        height = self.previewHeight,
 
-    previewBlock.childOffsetX = self.previewWidth/2
-    previewBlock.childOffsetY = self.previewYOffset
-    previewBlock.paddingAllSides = 2
+        parentElement = border,
+    })
+    self.previewPane:create()
 end
 
 function CraftingMenu:createLeftToRightBlock(parent)
@@ -1454,6 +1236,7 @@ function CraftingMenu:openCraftingMenu()
     self.menu = tes3ui.findMenu(uiids.craftingMenu)
     if self.menu then self.menu:destroy() end
     self.menu = tes3ui.createMenu{ id = uiids.craftingMenu, fixedFrame = true }
+    activeMenu = self
     self.menu.minWidth = self.menuWidth
     self.menu.minHeight = self.menuHeight
     self:createTitleBlock(self.menu)
@@ -1483,13 +1266,8 @@ function CraftingMenu:openCraftingMenu()
     closeButton.text = "Cancel"
     closeButton.borderLeft = 0
     closeButton:register("mouseClick", function() self:closeMenu() end)
-    --self.menu:updateLayout()
+    self.menu:updateLayout()
     tes3ui.enterMenuMode(uiids.craftingMenu)
-
-    event.unregister("enterFrame", rotateNif)
-    event.register("enterFrame", rotateNif)
-
-
 end
 
 local RightClickMenuExit = include("mer.RightClickMenuExit")

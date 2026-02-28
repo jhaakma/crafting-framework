@@ -5,6 +5,7 @@ local SoundType = require("CraftingFramework.components.SoundType")
 local StaticActivator = require("CraftingFramework.components.StaticActivator")
 local Indicator = require("CraftingFramework.components.Indicator")
 local RefDropper = require("CraftingFramework.components.RefDropper")
+local PositioningConfig = require("CraftingFramework.components.PositioningConfig")
 local config = require("CraftingFramework.config")
 
 ---@class CraftingFramework.Craftable.SuccessMessageCallback.params
@@ -46,15 +47,18 @@ local Craftable = {
             soundId = { type = "string", required = false },
             soundPath = { type = "string", required = false },
             soundType = { type = "string", required = false },
+            deconstructionSoundPath = { type = "string", required = false },
             materialRecovery = { type = "number", required = false},
             maxSteepness = { type = "number", required = false},
             resultAmount = { type = "number", required = false},
             scale = { type = "number", required = false, default = 1.0 },
+            data = { type = "function", required = false },
             --Preview window
             previewMesh = { type = "string", required = false},
             rotationAxis = { type = "string", required = false},
             previewScale = { type = "number", required = false},
             previewHeight = { type = "number", required = false, default = 0},
+
             --callbacks
             activateCallback = { type = "function", required = false },
             destroyCallback = { type = "function", required = false },
@@ -70,6 +74,7 @@ local Craftable = {
             recoverEquipmentMaterials = { type = "boolean", required = false},
             noResult = { type = "boolean", required = false},
             craftedOnly = { type = "boolean", required = false, default = true},
+            noMenu = { type = "boolean", required = false},
 
             --Positioner
             placementSetting = { type = "string", required = false},
@@ -104,7 +109,7 @@ end
 ---@param data CraftingFramework.Craftable.data
 ---@return CraftingFramework.Craftable
 function Craftable:new(data)
-    logger:debug("Registering %s, craftedOnly = %s", data.id, data.craftedOnly)
+    logger:debug("Registering %s, craftedOnly = %s, noMenu = %s", data.id, data.craftedOnly, data.noMenu)
     Util.validate(data, Craftable.schema)
     data.id = data.id:lower()
 
@@ -140,6 +145,7 @@ function Craftable:new(data)
 
     local placedObjectId = craftable:getPlacedObjectId()
 
+
     if placedObjectId then
         local existingCraftable = Craftable.registeredCraftables[craftable.id]
         if existingCraftable then
@@ -149,19 +155,25 @@ function Craftable:new(data)
             --merge
             table.copymissing(craftable, existingCraftable)
         end
-        Craftable.registeredCraftables[craftable.id] = craftable
         Craftable.craftablesIdexedByPlacedObject[placedObjectId:lower()] = craftable
         local function registerStaticActivator()
-            StaticActivator.register{
-                objectId = placedObjectId,
-                name = craftable:getName(),
-                craftedOnly = craftable.craftedOnly,
-                onActivate = function(reference)
-                    craftable:craftableActivated(reference)
-                end,
-                additionalUI = craftable.additionalUI
-            }
+            if craftable.noMenu ~= true then
+                logger:debug("Registering static activator for %s with placedObjectId %s",
+                    craftable.id, placedObjectId)
+                StaticActivator.register{
+                    objectId = placedObjectId,
+                    name = craftable:getName(),
+                    craftedOnly = craftable.craftedOnly,
+                    onActivate = function(reference)
+                        craftable:craftableActivated(reference)
+                    end,
+                    additionalUI = craftable.additionalUI
+                }
+            else
+                logger:debug("Not registering static activator for %s as noMenu is true", craftable.id)
+            end
         end
+
         if config.initialized then
             registerStaticActivator()
         else
@@ -169,6 +181,18 @@ function Craftable:new(data)
                 registerStaticActivator()
             end)
         end
+        logger:debug("Registering ref dropper with id %s and replacerId %s", craftable.id, craftable.placedObject or "nil")
+        RefDropper.register{
+            droppedObjectId = craftable.id,
+            replacerId = craftable.placedObject,
+            scale = craftable.scale,
+            onDrop = function(refDropper, newRef)
+                if refDropper.replacerId then
+                    newRef.data.crafted = true
+                    newRef.data.positionerMaxSteepness = craftable.maxSteepness
+                end
+            end
+        }
     elseif craftable.additionalUI then
         Indicator.register{
             additionalUI = craftable.additionalUI,
@@ -177,19 +201,24 @@ function Craftable:new(data)
         }
     end
 
-    logger:debug("Registering ref dropper with id %s and replacerId %s", craftable.id, craftable.placedObject or "nil")
+    Craftable.registeredCraftables[craftable.id] = craftable
+    logger:debug("Set registeredCraftables[%s]", craftable.id)
 
-    RefDropper.register{
-        droppedObjectId = craftable.id,
-        replacerId = craftable.placedObject,
-        scale = craftable.scale,
-        onDrop = function(refDropper, newRef)
-            if refDropper.replacerId then
-                newRef.data.crafted = true
-                newRef.data.positionerMaxSteepness = craftable.maxSteepness
-            end
-        end
-    }
+    -- Register positioning config if any positioning properties are set
+    if craftable.maxSteepness or craftable.placementSetting or craftable.blockPlacementSettingToggle
+        or craftable.pinToWall or craftable.floats or craftable.floatOffset then
+        logger:debug("Registering positioning config for %s", craftable.id)
+        PositioningConfig.register{
+            id = craftable.id,
+            maxSteepness = craftable.maxSteepness,
+            placementSetting = craftable.placementSetting,
+            blockPlacementSettingToggle = craftable.blockPlacementSettingToggle,
+            pinToWall = craftable.pinToWall,
+            floats = craftable.floats,
+            floatOffset = craftable.floatOffset,
+        }
+    end
+
     return craftable
 end
 
@@ -383,13 +412,23 @@ function Craftable:position(reference)
             tes3.mobilePlayer.castReady = false
         end
         if safeRef and safeRef:valid() then
+            -- Get positioning config (with backwards compatibility for craftable properties)
+            local posConfig = PositioningConfig.getConfigForObject(self.id, reference)
+
+            -- Override with craftable-specific values if set (backwards compatibility)
+            if self.placementSetting then posConfig.placementSetting = self.placementSetting end
+            if self.blockPlacementSettingToggle then posConfig.blockPlacementSettingToggle = self.blockPlacementSettingToggle end
+            if self.pinToWall then posConfig.pinToWall = self.pinToWall end
+            if self.floats then posConfig.doFloat = self.floats end
+            if self.floatOffset then posConfig.floatOffset = self.floatOffset end
+
             Positioner.startPositioning{
                 target = reference,
-                placementSetting = self.placementSetting,
-                blockToggle = self.blockPlacementSettingToggle,
-                pinToWall = self.pinToWall,
-                doFloat = self.floats,
-                floatOffset = self.floatOffset,
+                placementSetting = posConfig.placementSetting,
+                blockToggle = posConfig.blockPlacementSettingToggle,
+                pinToWall = posConfig.pinToWall,
+                doFloat = posConfig.doFloat,
+                floatOffset = posConfig.floatOffset,
             }
         end
     end)
@@ -506,7 +545,12 @@ function Craftable:playCraftingSound(e)
 end
 
 function Craftable:playDeconstructionSound()
-    SoundType.play("deconstruction")
+    if self.deconstructionSoundPath then
+        logger:trace("playing deconstruction sound %s", self.deconstructionSoundPath)
+        tes3.playSound{ reference = tes3.player, soundPath = self.deconstructionSoundPath }
+    else
+        SoundType.play("deconstruction")
+    end
 end
 
 
@@ -528,16 +572,20 @@ function Craftable:craft(materialsUsed)
                     item = item, ---@diagnostic disable-line: assign-type-mismatch
                     playSound = false,
                     count = count,
+
                 }
+                ---@type tes3itemData
+                local itemData
                 if count == 1 and item.maxCondition and self.recoverEquipmentMaterials then
-                    local itemData = tes3.addItemData{
+                    itemData = tes3.addItemData{
                         to = tes3.player,
                         item = item,---@diagnostic disable-line: assign-type-mismatch
                     }
                     itemData.data.materialsUsed = materialsUsed
                     itemData.data.materialRecovery = self.materialRecovery
                 end
-			    local successMessage
+
+                local successMessage
                 if self.successMessageCallback then
                     successMessage = self:successMessageCallback{
                         craftable = self,

@@ -5,6 +5,8 @@ local Tool = require("CraftingFramework.components.Tool")
 local Positioner = require("CraftingFramework.components.Positioner")
 local StaticActivator = require("CraftingFramework.components.StaticActivator")
 local Indicator = require("CraftingFramework.components.Indicator")
+local SnapRegistry = require("CraftingFramework.components.Positioner.SnapRegistry")
+local PositioningConfig = require("CraftingFramework.components.PositioningConfig")
 ---@class craftingFrameworkInterop
 ---Deprecated. Use `require("CraftingFramework")` instead
 local interop = {}
@@ -98,14 +100,38 @@ function interop.getTools(id)
     return Tool.registeredTools[id]
 end
 
+--PositioningConfig APIs
+
+---Register positioning configuration for an object
+---@param data CraftingFramework.PositioningConfig.data
+---@return CraftingFramework.PositioningConfig
+function interop.registerPositioningConfig(data)
+    return PositioningConfig.register(data)
+end
+
+---Get positioning configuration for an object
+---@param id string
+---@return CraftingFramework.PositioningConfig|nil
+function interop.getPositioningConfig(id)
+    return PositioningConfig.getConfig(id)
+end
+
+---Get full positioning configuration for an object, including defaults
+---@param id string
+---@param reference tes3reference?
+---@return CraftingFramework.PositioningConfig.data
+function interop.getPositioningConfigForObject(id, reference)
+    return PositioningConfig.getConfigForObject(id, reference)
+end
+
 --[[
     Activates the Positioner mechanic for the given reference
 ]]
 ---@class CraftingFramework.interop.activatePositionerParams
 ---@field reference tes3reference
----@field pinToWall boolean
----@field placementSetting string
----@field blockToggle boolean
+---@field pinToWall boolean?
+---@field placementSetting string?
+---@field blockToggle boolean?
 
 ---@param e CraftingFramework.interop.activatePositionerParams
 function interop.activatePositioner(e)
@@ -116,6 +142,14 @@ function interop.activatePositioner(e)
         placementSetting = e.placementSetting,
         blockToggle = e.blockToggle,
     }
+end
+
+--Positioner Snap APIs
+
+---Register a mesh for snapping functionality
+---@param data CraftingFramework.Positioner.SnapRegistry.data
+function interop.registerSnapMesh(data)
+    SnapRegistry.register(data)
 end
 
 return interop ---@deprecated
