@@ -107,10 +107,9 @@ config.mcm = setmetatable({}, {
 })
 
 
--- This is deliberately not part of MCM or the Framework's public API. It is a
--- local development switch for unfinished placement experiments.
+-- This is deliberately not part of MCM or the Framework's public API. It keeps
+-- the snap search radius configurable for local placement tuning.
 config.experimental = mwse.loadConfig("craftingFramework-experimental", {
-    enableSnapping = false,
     snapSearchRadius = 50,
 })
 

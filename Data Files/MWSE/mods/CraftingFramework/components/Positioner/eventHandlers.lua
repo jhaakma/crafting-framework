@@ -82,7 +82,7 @@ function EventHandlers.createToggleModeHandler(positioner, settings)
             if e.keyCode == config.mcm.keybindModeCycle.keyCode then
                 -- Build available modes list based on object capabilities
                 local modes = { settings.free, settings.align }
-                if positioner.experimentalSnappingEnabled and positioner.canSnap then
+                if positioner.canSnap then
                     table.insert(modes, settings.snap)
                 end
 

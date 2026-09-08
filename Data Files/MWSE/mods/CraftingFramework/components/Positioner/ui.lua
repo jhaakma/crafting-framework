@@ -91,7 +91,7 @@ function UI.showGuide(positioner)
     end
 
     -- Snap mode status
-    if positioner.experimentalSnappingEnabled and positioner.currentSnapMatch then
+    if positioner.currentSnapMatch then
         addStatusLine("Snapping", "ACTIVE", {0.2, 1.0, 0.2})
     end
 

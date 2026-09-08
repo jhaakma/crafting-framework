@@ -37,10 +37,6 @@ function Snapping.isSnappingEnabled(positioner)
         logger:trace("Snapping not enabled: active reference has no mesh")
         return false
     end
-    if not positioner.config.experimental.enableSnapping then
-        logger:trace("Snapping not enabled: experimental flag is disabled")
-        return false
-    end
     if not SnapRegistry.isSnapMesh(positioner.active.object.mesh) then
         logger:trace("Snapping not enabled: active reference mesh '%s' is not registered for snapping",
             positioner.active.object.mesh)
