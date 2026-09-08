@@ -5,7 +5,6 @@ local Tool = require("CraftingFramework.components.Tool")
 local Positioner = require("CraftingFramework.components.Positioner")
 local StaticActivator = require("CraftingFramework.components.StaticActivator")
 local Indicator = require("CraftingFramework.components.Indicator")
-local SnapRegistry = require("CraftingFramework.components.Positioner.SnapRegistry")
 local PositioningConfig = require("CraftingFramework.components.PositioningConfig")
 ---@class craftingFrameworkInterop
 ---Deprecated. Use `require("CraftingFramework")` instead
@@ -148,8 +147,6 @@ end
 
 ---Register a mesh for snapping functionality
 ---@param data CraftingFramework.Positioner.SnapRegistry.data
-function interop.registerSnapMesh(data)
-    SnapRegistry.register(data)
-end
+-- Snap registration remains private to the disabled experiment.
 
 return interop ---@deprecated

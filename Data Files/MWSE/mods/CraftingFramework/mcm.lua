@@ -111,13 +111,30 @@ local function registerMCM()
         variable = mwse.mcm.createTableVariable{ id = "enableInfiniteStorage", table = config.mcm },
     }
 
-    page:createSlider{
-        label = "Snap Search Radius: %s",
-        description = "Set the maximum distance for snap point matching. Default: 20.",
-        min = 5,
-        max = 100,
-        step = 10,
-        variable = mwse.mcm.createTableVariable{ id = "snapSearchRadius", table = mcmConfig },
+    -- Placement Hotkey Section
+    page:createCategory{
+        label = "Placement Hotkey",
+        description = "These settings control the Placement Hotkey feature, which allows you to position items in the world using a hotkey."
+    }
+
+    page:createYesNoButton{
+        label = "Enable Placement Hotkey",
+        description = "Enable the ability to position items in the world using a hotkey. Turn off to disable this feature. Restart required.",
+        variable = mwse.mcm.createTableVariable{ id = "placementHotkeyEnabled", table = mcmConfig },
+        restartRequiredMessage = "The game must be restarted for this to work properly."
+    }
+
+    page:createKeyBinder{
+        label = "Placement Hotkey",
+        description = "The hotkey to toggle the placement mode for items you are looking at. Default: G",
+        allowCombinations = true,
+        variable = mwse.mcm.createTableVariable{ id = "placementHotkey", table = mcmConfig },
+    }
+
+    page:createYesNoButton{
+        label = "Enable Static Object Placement",
+        description = "Allow placement of static objects. These are usually not placeable due to collision issues, but can be useful for decorative purposes.",
+        variable = mwse.mcm.createTableVariable{ id = "placementStaticsEnabled", table = mcmConfig },
     }
 end
 event.register("modConfigReady", registerMCM)

@@ -1,5 +1,5 @@
 ---@class Merlord.Initializer.params
----@field logger mwseLogger
+---@field logger CFLogger
 ---@field modPath string
 
 ---@class Merlord.Initializer : Merlord.Initializer.params
@@ -11,7 +11,7 @@ function Initializer:new(params)
     local o = table.copy(params)
     setmetatable(o, self)
     self.__index = self
-    return o
+    return o --[[@as Merlord.Initializer]]
 end
 
 ---@params file string

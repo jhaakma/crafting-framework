@@ -1,6 +1,7 @@
 require("CraftingFramework.mcm")
 require("CraftingFramework.components.RecoverMaterials")
 require("CraftingFramework.components.CraftingEvents")
+require("CraftingFramework.components.Positioner.keyPressEventHandler")
 require("CraftingFramework.test")
 require("CraftingFramework.carryableContainers")
 require("CraftingFramework.copiedObjects.eventHandler")

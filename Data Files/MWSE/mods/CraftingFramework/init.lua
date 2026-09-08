@@ -11,7 +11,6 @@ CraftingFramework.Recipe = require("CraftingFramework.components.Recipe")
 CraftingFramework.MenuActivator = require("CraftingFramework.components.MenuActivator")
 CraftingFramework.Indicator = require("CraftingFramework.components.Indicator")
 CraftingFramework.Positioner = require("CraftingFramework.components.Positioner")
-CraftingFramework.SnapRegistry = require("CraftingFramework.components.Positioner.SnapRegistry")
 CraftingFramework.Orienter = require("CraftingFramework.components.Orienter")
 CraftingFramework.StaticActivator = require("CraftingFramework.components.StaticActivator")
 CraftingFramework.SoundType = require("CraftingFramework.components.SoundType")
@@ -23,6 +22,7 @@ CraftingFramework.InventorySelectMenu = require("CraftingFramework.carryableCont
 CraftingFramework.CopiedObjects = require("CraftingFramework.copiedObjects")
 CraftingFramework.TileDropper = require("CraftingFramework.components.TileDropper")
 CraftingFramework.TagManager = require("CraftingFramework.components.TagManager")
+CraftingFramework.Verticaliser = require("CraftingFramework.components.Verticaliser")
 
 --Carryabe Containers
 CraftingFramework.CarryableContainer =require("CraftingFramework.carryableContainers.components.CarryableContainer")

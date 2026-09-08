@@ -43,7 +43,8 @@ Verticaliser.referenceManager = ReferenceManager:new{
         local objectRegistered = Verticaliser.registeredObjects[reference.baseObject.id:lower()]
         local sourceMod = reference.baseObject.sourceMod
         local pluginRegistered = sourceMod and Verticaliser.registeredPlugins[sourceMod:lower()]
-        if not (objectRegistered or pluginRegistered) then
+        local isRegistered = objectRegistered or pluginRegistered
+        if not isRegistered then
             return false
         end
         return Verticaliser.hasVerticalNode(reference.sceneNode)
@@ -140,10 +141,12 @@ function Verticaliser.registerReferenceForVerticalisation(reference)
 end
 
 function Verticaliser.registerObject(objectId)
+    logger:debug("Registering object %s for verticalisation", objectId)
     Verticaliser.registeredObjects[objectId:lower()] = true
 end
 
 function Verticaliser.registerPlugin(pluginId)
+    logger:debug("Registering plugin %s for verticalisation", pluginId)
     Verticaliser.registeredPlugins[pluginId:lower()] = true
 end
 

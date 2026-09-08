@@ -1,6 +1,7 @@
 local Util = require("CraftingFramework.util.Util")
 local PreviewPane = require("CraftingFramework.components.PreviewPane")
 local log = Util.createLogger("LiveCraftingHUD")
+local Material = require("CraftingFramework.components.Material")
 
 ---@class CraftingFramework.LiveCraftingHUD
 ---@field hudElement tes3uiElement? The root HUD element
@@ -12,11 +13,12 @@ local log = Util.createLogger("LiveCraftingHUD")
 ---@field categoryLabel tes3uiElement? The category name label
 ---@field recipeLabel tes3uiElement? The recipe name label
 ---@field statusLabel tes3uiElement? Craftability status label
+---@field requirementsBlock tes3uiElement? The requirements and materials block
+---@field cachedRequirementsState table? Cached state of requirements for change detection
 local LiveCraftingHUD = {
-    previewSizeActive = 150,
-    previewSizeInactive = 50,
+    previewSizeActive = 140,
+    previewSizeInactive = 80,
 }
-
 
 
 local uiids = {
@@ -29,6 +31,7 @@ local uiids = {
     categoryLabel = tes3ui.registerID("LiveCraftingHUD_CategoryLabel"),
     recipeLabel = tes3ui.registerID("LiveCraftingHUD_RecipeLabel"),
     statusLabel = tes3ui.registerID("LiveCraftingHUD_StatusLabel"),
+    requirementsBlock = tes3ui.registerID("LiveCraftingHUD_RequirementsBlock"),
 }
 
 ---Create a new HUD instance
@@ -42,6 +45,8 @@ function LiveCraftingHUD:new()
     instance.leftPreviewBlock = nil
     instance.rightPreviewBlock = nil
     instance.statusLabel = nil
+    instance.requirementsBlock = nil
+    instance.cachedRequirementsState = nil
     return instance
 end
 
@@ -59,6 +64,9 @@ function LiveCraftingHUD:createHUD()
         menu:destroyChildren()
     else
         menu = tes3ui.createHelpLayerMenu({ id = uiids.hudMenu, fixedFrame = true })
+        menu:destroyChildren()
+        menu.alpha = 0.8
+        menu.paddingAllSides = 12
         menu.disabled = true  -- Allow input to pass through
         menu.absolutePosAlignX = 0.5  -- Center horizontally
         menu.absolutePosAlignY = 0.95  -- Align to bottom
@@ -67,7 +75,7 @@ function LiveCraftingHUD:createHUD()
         menu.autoHeight = true
         menu.minWidth = 500
         menu.flowDirection = "top_to_bottom"
-        menu:getContentElement().childAlignX = 0.5
+        menu.childAlignX = 0.5
     end
 
     self.hudElement = menu
@@ -81,7 +89,7 @@ function LiveCraftingHUD:createHUD()
 
     -- Category label
     self.categoryLabel = infoBlock:createLabel({ id = uiids.categoryLabel, text = "" })
-    self.categoryLabel.color = {0.8, 0.8, 0.5}
+    self.categoryLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
 
     -- Recipe label
     self.recipeLabel = infoBlock:createLabel({ id = uiids.recipeLabel, text = "" })
@@ -94,17 +102,17 @@ function LiveCraftingHUD:createHUD()
     -- Preview container (holds 3 previews side by side)
     local previewContainer = menu:createBlock({ id = uiids.previewContainer })
     previewContainer.flowDirection = "left_to_right"
-    previewContainer.width = self.previewSizeActive * 3
+    previewContainer.autoWidth = true
     previewContainer.autoHeight = true
     previewContainer.childAlignY = 0.5
     previewContainer.childAlignX = 0.5
     previewContainer.paddingTop = 10
 
     -- Left preview (smaller)
-    local leftPreviewBlock = previewContainer:createBlock({ id = uiids.leftPreviewBlock })
+    local leftPreviewBlock = previewContainer:createThinBorder({ id = uiids.leftPreviewBlock })
     leftPreviewBlock.autoHeight = true
     leftPreviewBlock.autoWidth = true
-    leftPreviewBlock.paddingAllSides = 25
+    leftPreviewBlock.paddingAllSides = self.previewSizeInactive * 0.3
     self.leftPreviewBlock = leftPreviewBlock
 
     self.leftPreview = PreviewPane:new({
@@ -118,7 +126,7 @@ function LiveCraftingHUD:createHUD()
     local centerPreviewBlock = previewContainer:createThinBorder({ id = uiids.centerPreviewBlock })
     centerPreviewBlock.autoHeight = true
     centerPreviewBlock.autoWidth = true
-    centerPreviewBlock.paddingAllSides = self.previewSizeActive * 0.25
+    centerPreviewBlock.paddingAllSides = self.previewSizeActive * 0.3
 
     self.centerPreview = PreviewPane:new({
         width = self.previewSizeActive,
@@ -128,10 +136,10 @@ function LiveCraftingHUD:createHUD()
     self.centerPreview:create()
 
     -- Right preview (smaller)
-    local rightPreviewBlock = previewContainer:createBlock({ id = uiids.rightPreviewBlock })
+    local rightPreviewBlock = previewContainer:createThinBorder({ id = uiids.rightPreviewBlock })
     rightPreviewBlock.autoHeight = true
     rightPreviewBlock.autoWidth = true
-    rightPreviewBlock.paddingAllSides = self.previewSizeInactive * 0.25
+    rightPreviewBlock.paddingAllSides = self.previewSizeInactive * 0.3
 
     self.rightPreviewBlock = rightPreviewBlock
 
@@ -141,6 +149,17 @@ function LiveCraftingHUD:createHUD()
         parentElement = rightPreviewBlock
     })
     self.rightPreview:create()
+
+
+    -- Requirements block
+    local requirementsBlock = menu:createBlock({ id = uiids.requirementsBlock })
+    requirementsBlock.flowDirection = "left_to_right"
+    requirementsBlock.autoHeight = true
+    requirementsBlock.autoWidth = true
+    requirementsBlock.paddingAllSides = 10
+    requirementsBlock.childAlignX = 0.5
+    requirementsBlock.minHeight = 130
+    self.requirementsBlock = requirementsBlock
 
     -- Help text
     local helpLine = menu:createLabel({ text = "Left/Right: Navigate | Up/Down: Category | Enter: Craft | Right Click: Exit" })
@@ -172,26 +191,7 @@ function LiveCraftingHUD:updateHUD(currentRecipe, leftRecipe, rightRecipe, categ
     end
 
     -- Update craftability status
-    if self.statusLabel then
-        if currentRecipe then
-            local canCraft, reason = currentRecipe:meetsAllRequirements()
-            if canCraft then
-                self.statusLabel.text = "Can craft"
-                self.statusLabel.color = { 0.4, 0.9, 0.4 }
-                if self.recipeLabel then
-                    self.recipeLabel.color = { 1.0, 1.0, 1.0 }
-                end
-            else
-                self.statusLabel.text = reason or "Cannot craft"
-                self.statusLabel.color = { 0.9, 0.4, 0.4 }
-                if self.recipeLabel then
-                    self.recipeLabel.color = { 0.8, 0.6, 0.6 }
-                end
-            end
-        else
-            self.statusLabel.text = ""
-        end
-    end
+    self:updateStatusLabel(currentRecipe)
 
     -- Update center preview
     if self.centerPreview and currentRecipe then
@@ -236,9 +236,266 @@ function LiveCraftingHUD:updateHUD(currentRecipe, leftRecipe, rightRecipe, categ
         end
     end
 
+    -- Update requirements (force update on full HUD update)
+    self:updateRequirements(currentRecipe, true)
+
     -- Update layout
     if self.hudElement then
         self.hudElement:updateLayout()
+    end
+end
+
+---Check if requirements have changed since last check
+---@param recipe CraftingFramework.Recipe? The current recipe
+---@return boolean changed
+function LiveCraftingHUD:requirementsChanged(recipe)
+    if not recipe then
+        local changed = self.cachedRequirementsState ~= nil
+        if changed then
+            self.cachedRequirementsState = nil
+        end
+        return changed
+    end
+
+    local Material = require("CraftingFramework.components.Material")
+    local currentState = {}
+
+    -- Check materials
+    if recipe.materials then
+        for i, materialReq in ipairs(recipe.materials) do
+            local material = Material.getMaterial(materialReq.material)
+            if material and material:hasValidIngredient() then
+                currentState["mat_" .. i] = material:checkHasIngredient(materialReq.count)
+            end
+        end
+    end
+
+    -- Check skills
+    if recipe.skillRequirements then
+        for i, skillReq in ipairs(recipe.skillRequirements) do
+            local current = skillReq:getCurrent()
+            if current then
+                currentState["skill_" .. i] = skillReq:check()
+            end
+        end
+    end
+
+    -- Check tools
+    if recipe.toolRequirements then
+        for i, toolReq in ipairs(recipe.toolRequirements) do
+            currentState["tool_" .. i] = toolReq:hasTool()
+        end
+    end
+
+    -- Check custom requirements
+    if recipe.customRequirements then
+        for i, customReq in ipairs(recipe.customRequirements) do
+            if customReq.showInMenu ~= false then
+                currentState["custom_" .. i] = customReq:check()
+            end
+        end
+    end
+
+    -- Compare with cached state
+    if not self.cachedRequirementsState then
+        self.cachedRequirementsState = currentState
+        return true
+    end
+
+    for key, value in pairs(currentState) do
+        if self.cachedRequirementsState[key] ~= value then
+            self.cachedRequirementsState = currentState
+            return true
+        end
+    end
+
+    for key in pairs(self.cachedRequirementsState) do
+        if currentState[key] == nil then
+            self.cachedRequirementsState = currentState
+            return true
+        end
+    end
+
+    return false
+end
+
+---@param parent tes3uiElement
+local function createRequirementBlock(parent)
+    local block = parent:createBlock()
+    block.flowDirection = "top_to_bottom"
+    block.autoHeight = true
+    block.minWidth = 200
+    block.autoWidth = true
+    block.childAlignX = 0.5
+    block.paddingLeft = 5
+    block.paddingRight = 5
+    return block
+end
+
+
+---Update the requirements section with current recipe data
+---@param recipe CraftingFramework.Recipe? The current recipe
+---@param forceUpdate boolean? Force update even if requirements haven't changed
+function LiveCraftingHUD:updateRequirements(recipe, forceUpdate)
+    if not self.requirementsBlock then return end
+
+    -- Check if requirements changed (always call to update cache, but ignore result if forcing)
+    local changed = self:requirementsChanged(recipe)
+    if not forceUpdate and not changed then
+        return
+    end
+
+    -- Clear existing requirements
+    self.requirementsBlock:destroyChildren()
+
+    if not recipe then return end
+
+    -- Materials section
+    if recipe.materials and #recipe.materials > 0 then
+        local matBlock = createRequirementBlock(self.requirementsBlock)
+        local materialsLabel = matBlock:createLabel({ text = "Materials:" })
+        materialsLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
+
+        for _, materialReq in ipairs(recipe.materials) do
+            local material = Material.getMaterial(materialReq.material)
+            if material and material:hasValidIngredient() then
+                local materialText = string.format("%s x %G", material:getName(), materialReq.count)
+                local label = matBlock:createLabel({ text = materialText })
+
+                -- Color based on availability
+                if material:checkHasIngredient(materialReq.count) then
+                    label.color = {0.4, 0.9, 0.4}  -- Green if available
+                else
+                    label.color = {0.9, 0.4, 0.4}  -- Red if not available
+                end
+            end
+        end
+    end
+
+    -- Skill requirements section
+    if recipe.skillRequirements and #recipe.skillRequirements > 0 then
+        local hasVisibleSkills = false
+        for _, skillReq in ipairs(recipe.skillRequirements) do
+            if skillReq:getCurrent() then
+                hasVisibleSkills = true
+            end
+        end
+
+        if hasVisibleSkills then
+            for _, skillReq in ipairs(recipe.skillRequirements) do
+                local skillsBlock = createRequirementBlock(self.requirementsBlock)
+
+                local skillsLabel = skillsBlock:createLabel({ text = "Skills:" })
+                skillsLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
+
+                local skillName = skillReq:getSkillName()
+                local current = skillReq:getCurrent()
+                local required = skillReq.requirement
+                local skillText = string.format("%s: %d/%d", skillName, current, required)
+                local label = skillsBlock:createLabel({ text = skillText })
+
+                -- Color based on meeting requirement
+                if skillReq:check() then
+                    label.color = {0.4, 0.9, 0.4}  -- Green if met
+                else
+                    label.color = {0.9, 0.4, 0.4}  -- Red if not met
+                end
+            end
+        end
+    end
+
+    -- Tool requirements section
+    if recipe.toolRequirements and #recipe.toolRequirements > 0 then
+        local toolsBlock = createRequirementBlock(self.requirementsBlock)
+
+        local toolsLabel = toolsBlock:createLabel({ text = "Tools:" })
+        toolsLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
+
+        for _, toolReq in ipairs(recipe.toolRequirements) do
+            local tool = toolReq.tool
+            if tool then
+                local toolText = "  " .. tool.name
+                if toolReq.count and toolReq.count > 1 then
+                    toolText = string.format("%s x %G", tool.name, toolReq.count)
+                end
+                if toolReq.equipped then
+                    toolText = toolText .. " (Must be equipped)"
+                end
+
+                local label = toolsBlock:createLabel({ text = toolText })
+
+                -- Color based on availability
+                if toolReq:hasTool() then
+                    label.color = {0.4, 0.9, 0.4}  -- Green if available
+                else
+                    label.color = {0.9, 0.4, 0.4}  -- Red if not available
+                end
+            end
+        end
+    end
+
+    -- Custom requirements section
+    if recipe.customRequirements and #recipe.customRequirements > 0 then
+        local hasVisibleRequirements = false
+        for _, customReq in ipairs(recipe.customRequirements) do
+            if customReq.showInMenu ~= false then
+                hasVisibleRequirements = true
+                break
+            end
+        end
+        if hasVisibleRequirements then
+            local customBlock = createRequirementBlock(self.requirementsBlock)
+
+            local customLabel = customBlock:createLabel({ text = "Requirements:" })
+            customLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
+
+            for _, customReq in ipairs(recipe.customRequirements) do
+                if customReq.showInMenu ~= false then
+                    local reqText = customReq:getLabel()
+                    local label = customBlock:createLabel({ text = reqText })
+
+                    -- Color based on meeting requirement
+                    local meetsReq = customReq:check()
+                    if meetsReq then
+                        label.color = {0.4, 0.9, 0.4}  -- Green if met
+                    else
+                        label.color = {0.9, 0.4, 0.4}  -- Red if not met
+                    end
+                end
+            end
+        end
+    end
+
+    --update status label
+    self:updateStatusLabel(recipe)
+
+    --update
+    if self.hudElement then
+        self.hudElement:updateLayout()
+    end
+end
+
+---@param recipe CraftingFramework.Recipe
+function LiveCraftingHUD:updateStatusLabel(recipe)
+    if self.statusLabel then
+        if recipe then
+            local canCraft, reason = recipe:meetsAllRequirements()
+            if canCraft then
+                self.statusLabel.text = "Can craft"
+                self.statusLabel.color = { 0.4, 0.9, 0.4 }
+                if self.recipeLabel then
+                    self.recipeLabel.color = { 1.0, 1.0, 1.0 }
+                end
+            else
+                self.statusLabel.text = reason or "Cannot craft"
+                self.statusLabel.color = { 0.9, 0.4, 0.4 }
+                if self.recipeLabel then
+                    self.recipeLabel.color = { 0.8, 0.6, 0.6 }
+                end
+            end
+        else
+            self.statusLabel.text = ""
+        end
     end
 end
 
@@ -273,6 +530,8 @@ function LiveCraftingHUD:destroyHUD()
     self.statusLabel = nil
     self.leftPreviewBlock = nil
     self.rightPreviewBlock = nil
+    self.requirementsBlock = nil
+    self.cachedRequirementsState = nil
 end
 
 ---Check if the HUD is currently active

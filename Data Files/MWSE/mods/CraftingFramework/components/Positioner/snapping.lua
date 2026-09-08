@@ -5,38 +5,9 @@ local SnapRegistry = require("CraftingFramework.components.Positioner.SnapRegist
 local logger = Util.createLogger("Positioner.Snapping")
 
 ---@class CraftingFramework.Positioner.Snapping
-local Snapping = {}
-
----@param ref tes3reference
----@return number width, number height
-local function getRefDimensions(ref)
-    if not (ref and ref.object and ref.object.boundingBox) then
-        return 0, 0
-    end
-
-    local max = ref.object.boundingBox.max * ref.scale
-    local min = ref.object.boundingBox.min * ref.scale
-    local width = math.max(max.x - min.x, max.y - min.y)
-    local height = max.z - min.z
-
-    return width, height
-end
-
----@param ref tes3reference
----@return number
-local function getRefBoundingRadius(ref)
-    if not (ref and ref.object and ref.object.boundingBox) then
-        return 0
-    end
-
-    local max = ref.object.boundingBox.max * ref.scale
-    local min = ref.object.boundingBox.min * ref.scale
-    local dx = max.x - min.x
-    local dy = max.y - min.y
-    local dz = max.z - min.z
-    local diagonal = math.sqrt(dx * dx + dy * dy + dz * dz)
-    return diagonal * 0.5
-end
+local Snapping = {
+    SNAP_ANGLES = 8 -- 4 for NSEW, 8 for diagonals
+}
 
 ---@class CraftingFramework.Positioner.UnifiedSnapPoint
 ---@field name string The name of the snap point
@@ -66,8 +37,8 @@ function Snapping.isSnappingEnabled(positioner)
         logger:trace("Snapping not enabled: active reference has no mesh")
         return false
     end
-    if not positioner.config.mcm.snappingEnabled then
-        logger:trace("Snapping not enabled: snapping is disabled in config")
+    if not positioner.config.experimental.enableSnapping then
+        logger:trace("Snapping not enabled: experimental flag is disabled")
         return false
     end
     if not SnapRegistry.isSnapMesh(positioner.active.object.mesh) then
@@ -83,7 +54,7 @@ end
 ---@param angle number Angle in radians
 ---@return number
 function Snapping.roundToNearestAngle(angle)
-    local segments = 8
+    local segments = Snapping.SNAP_ANGLES
     local segment = (math.pi * 2) / segments
     return math.floor((angle / segment) + 0.5) * segment
 end
@@ -203,8 +174,8 @@ function Snapping.findSnapTarget(positioner, currentPosition)
 
     -- Search radius for nearby references (larger to find candidates)
     local width = Geometry.getWidth(positioner)
-    local searchRadius = math.max(width * 3, positioner.config.mcm.snapSearchRadius or 200)
-    local snapThreshold = positioner.config.mcm.snapSearchRadius or 200
+    local searchRadius = math.max(width * 3, positioner.config.experimental.snapSearchRadius or 200)
+    local snapThreshold = positioner.config.experimental.snapSearchRadius or 200
 
     logger:trace("Searching for snap targets within radius %.2f", searchRadius)
 

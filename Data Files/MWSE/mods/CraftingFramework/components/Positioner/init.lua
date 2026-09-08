@@ -12,7 +12,10 @@ local Validation = require("CraftingFramework.components.Positioner.validation")
 local State = require("CraftingFramework.components.Positioner.state")
 local Placement = require("CraftingFramework.components.Positioner.placement")
 local EventHandlers = require("CraftingFramework.components.Positioner.eventHandlers")
-local Snapping = require("CraftingFramework.components.Positioner.snapping")
+local experimentalSnappingEnabled = config.experimental.enableSnapping == true
+local Snapping = experimentalSnappingEnabled
+    and require("CraftingFramework.components.Positioner.snapping")
+    or nil
 
 local m1 = tes3matrix33.new()
 
@@ -23,7 +26,8 @@ local m1 = tes3matrix33.new()
 ---@field currentSnapMatch CraftingFramework.Positioner.SnapResult|nil
 ---@field upAxis CraftingFramework.UpAxis
 ---@field active tes3reference|nil The currently positioned reference, or nil if not active
----@field canSnap boolean Whether the active object can snap to other objects
+---@field canSnap boolean Whether the active object can snap to other objects in the experimental mode
+---@field experimentalSnappingEnabled boolean Whether the unfinished snapping experiment is enabled locally
 local Positioner = {
     maxReach = 100,
     minReach = 100,
@@ -34,6 +38,7 @@ local Positioner = {
     guideUpdateCounter = 0,
     currentSnapMatch = nil,
     canSnap = false,
+    experimentalSnappingEnabled = experimentalSnappingEnabled,
     -- Configuration constants
     MOUSE_ROTATION_SENSITIVITY = 0.015,
     SCROLL_SPEED_SHIFT = 0.02,
@@ -42,8 +47,8 @@ local Positioner = {
     GUIDE_MENU_ALPHA = 0.8,
     GUIDE_MENU_WIDTH = 330,
     GUIDE_MENU_PADDING = 12,
-    GUIDE_MENU_PADDING_HORIZONTAL = 16,
-    GUIDE_MENU_ROW_BORDER = 9,
+    GUIDE_MENU_PADDING_HORIZONTAL = 12,
+    GUIDE_MENU_ROW_BORDER = 4,
     config = config,
 }
 
@@ -151,7 +156,7 @@ local function simulatePlacement()
 
     -- Check for snapping using the unsnapped position (snap mode only)
     local snapMatch = nil
-    if config.persistent.placementSetting == settings.snap then
+    if experimentalSnappingEnabled and config.persistent.placementSetting == settings.snap then
         snapMatch = Snapping.findSnapTarget(Positioner, placementResult.position)
     end
     Positioner.currentSnapMatch = snapMatch
@@ -282,7 +287,8 @@ Positioner.togglePlacement = function(e)
 
     -- Migrate old placement settings to new system
     local currentSetting = config.persistent.placementSetting
-    if currentSetting == "ground" or currentSetting == "wall" or currentSetting == "smart" then
+    if currentSetting == "ground" or currentSetting == "wall" or currentSetting == "smart" or
+        (currentSetting == settings.snap and not experimentalSnappingEnabled) then
         logger:debug("Migrating old placement setting '%s' to 'align'", currentSetting)
         config.persistent.placementSetting = "align"
     elseif not currentSetting then
@@ -408,7 +414,7 @@ Positioner.togglePlacement = function(e)
     Positioner.currentSnapMatch = nil
 
     -- Check if this object can snap
-    Positioner.canSnap = Snapping.isSnappingEnabled(Positioner)
+    Positioner.canSnap = experimentalSnappingEnabled and Snapping.isSnappingEnabled(Positioner)
     logger:debug("togglePlacement: canSnap = %s", Positioner.canSnap)
 
     local posConfig = PositioningConfig.getConfig(target.baseObject.id) or {}
@@ -436,8 +442,8 @@ Positioner.togglePlacement = function(e)
         Positioner.maxSteepness = 0
     end
 
-    -- Determine placement setting - snap-capable objects ALWAYS use snap mode
-    -- This takes precedence over persistent settings and config
+    -- Experimental snap-capable objects default to snap mode only when the
+    -- local experiment is explicitly enabled. Stable placement is free/align.
     local placementSetting
     if Positioner.canSnap then
         -- Snappable objects always default to snap mode

@@ -1,7 +1,6 @@
 local Util = require("CraftingFramework.util.Util")
 local config = require("CraftingFramework.config")
 local decals = require('CraftingFramework.components.Decals')
-local Snapping = require("CraftingFramework.components.Positioner.snapping")
 local logger = Util.createLogger("Positioner.EventHandlers")
 
 ---@class CraftingFramework.Positioner.EventHandlers
@@ -83,7 +82,7 @@ function EventHandlers.createToggleModeHandler(positioner, settings)
             if e.keyCode == config.mcm.keybindModeCycle.keyCode then
                 -- Build available modes list based on object capabilities
                 local modes = { settings.free, settings.align }
-                if positioner.canSnap then
+                if positioner.experimentalSnappingEnabled and positioner.canSnap then
                     table.insert(modes, settings.snap)
                 end
 
@@ -109,6 +108,22 @@ function EventHandlers.createToggleModeHandler(positioner, settings)
     end
 end
 
+local ROTATEABLE_TYPES = {
+    [tes3.objectType.alchemy] = true,
+    [tes3.objectType.ammunition] = true,
+    [tes3.objectType.apparatus] = true,
+    [tes3.objectType.armor] = true,
+    [tes3.objectType.book] = true,
+    [tes3.objectType.clothing] = true,
+    [tes3.objectType.ingredient] = true,
+    [tes3.objectType.leveledItem] = true,
+    [tes3.objectType.lockpick] = true,
+    [tes3.objectType.miscItem] = true,
+    [tes3.objectType.probe] = true,
+    [tes3.objectType.repairItem] = true,
+    [tes3.objectType.weapon] = true,
+}
+
 ---Create event handler for swapping mesh up axis
 ---@param positioner CraftingFramework.Positioner
 ---@param UpAxis table UpAxis constants
@@ -116,29 +131,12 @@ end
 function EventHandlers.createSwapUpAxisHandler(positioner, UpAxis)
     return function(e)
         if positioner.active then
-            local rotateableTypes = {
-                [tes3.objectType.alchemy] = true,
-                [tes3.objectType.ammunition] = true,
-                [tes3.objectType.apparatus] = true,
-                [tes3.objectType.armor] = true,
-                [tes3.objectType.book] = true,
-                [tes3.objectType.clothing] = true,
-                [tes3.objectType.ingredient] = true,
-                [tes3.objectType.leveledItem] = true,
-                [tes3.objectType.lockpick] = true,
-                [tes3.objectType.miscItem] = true,
-                [tes3.objectType.probe] = true,
-                [tes3.objectType.repairItem] = true,
-                [tes3.objectType.weapon] = true,
-            }
-            local objType = positioner.active.baseObject.objectType
-            if not rotateableTypes[objType] then
-                tes3.messageBox{ message = "This item cannot be rotated." }
-                return
-            end
-
-
             if e.keyCode == config.mcm.keybindSwapUpAxis.keyCode then
+                local objType = positioner.active.baseObject.objectType
+                if not ROTATEABLE_TYPES[objType] then
+                    tes3.messageBox{ message = "This item cannot be rotated." }
+                    return
+                end
                 -- Toggle between Z-up and Y-up
                 local newUpAxis = (positioner.upAxis == UpAxis.Z) and UpAxis.Y or UpAxis.Z
                 if positioner.setUpAxis then

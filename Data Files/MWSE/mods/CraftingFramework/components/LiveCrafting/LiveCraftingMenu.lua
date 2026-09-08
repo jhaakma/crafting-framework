@@ -1,7 +1,7 @@
 local LiveCraftingNavigation = require("CraftingFramework.components.LiveCrafting.LiveCraftingNavigation")
 local LiveCraftingHUD = require("CraftingFramework.components.LiveCrafting.LiveCraftingHUD")
 local Util = require("CraftingFramework.util.Util")
-local log = Util.createLogger("LiveCraftingMenu")
+local logger = Util.createLogger("LiveCraftingMenu")
 
 ---@class CraftingFramework.LiveCraftingMenu : CraftingFramework.MenuActivator
 ---@field navigation CraftingFramework.LiveCraftingNavigation? The navigation controller
@@ -28,7 +28,7 @@ end
 
 ---Open the live crafting menu
 function LiveCraftingMenu:open()
-    log:debug("Opening Live Crafting Menu: %s", self.id)
+    logger:debug("Opening Live Crafting Menu: %s", self.id)
 
     -- Close any existing menu
     if activeMenu then
@@ -68,24 +68,24 @@ function LiveCraftingMenu:open()
     activeMenu = self
 
     -- Register keyboard events
-    self:registerKeyboardEvents()
+    self:registerEvents()
 
     -- Call open callback if provided
     if self.openCallback then
         self:openCallback()
     end
 
-    log:debug("Live Crafting Menu opened successfully")
+    logger:debug("Live Crafting Menu opened successfully")
 end
 
 ---Close the live crafting menu
 function LiveCraftingMenu:close()
-    log:debug("Closing Live Crafting Menu")
+    logger:debug("Closing Live Crafting Menu")
 
     if not self.isActive then return end
 
     -- Unregister keyboard events
-    self:unregisterKeyboardEvents()
+    self:unregisterEvents()
 
     -- Destroy HUD
     if self.hud then
@@ -107,7 +107,7 @@ function LiveCraftingMenu:close()
         self:closeCallback()
     end
 
-    log:debug("Live Crafting Menu closed")
+    logger:debug("Live Crafting Menu closed")
 end
 
 ---Update the HUD display with current navigation state
@@ -124,8 +124,8 @@ function LiveCraftingMenu:updateDisplay()
 end
 
 ---Create a bound keyDown handler and register it
-function LiveCraftingMenu:registerKeyboardEvents()
-    log:debug("Registering keyboard events")
+function LiveCraftingMenu:registerEvents()
+    logger:debug("Registering events")
 
     -- Single handler checks all keys internally, avoiding issues with nil scan codes
     ---@param e keyDownEventData
@@ -151,31 +151,51 @@ function LiveCraftingMenu:registerKeyboardEvents()
     end
     event.register("keyDown", self._keyDownHandler, { priority = 100 })
 
-    self._rightClickHandler = function(e)
-        if not self.isActive then return end
-        if e.button == tes3.worldController.inputController.inputMaps[19].code then
+    ---@param e mouseButtonDownEventData
+    self._exitMenuHandler = function(e)
+        if e.button == 1 then
+            ---right click to exit menu
             self:close()
         end
     end
-    --Right click to exit menu
-    event.register("mouseButtonUp", self._rightClickHandler, { priority = 100 })
+    event.register("mouseButtonDown", self._exitMenuHandler, { priority = 100 })
+
+    -- Update requirements on simulate to reflect changing conditions (inventory, skills, etc.)
+    self._simulateHandler = function()
+        if not self.isActive then return end
+        if self.hud and self.navigation and self.navigation.currentRecipe then
+            self.hud:updateRequirements(self.navigation.currentRecipe)
+        end
+    end
+    event.register("simulate", self._simulateHandler)
+
 end
 
 ---Unregister the keyboard handler
-function LiveCraftingMenu:unregisterKeyboardEvents()
-    log:debug("Unregistering keyboard events")
+function LiveCraftingMenu:unregisterEvents()
+    logger:debug("Unregistering keyboard events")
     if self._keyDownHandler then
         event.unregister("keyDown", self._keyDownHandler)
         self._keyDownHandler = nil
+    end
+
+    if self._exitMenuHandler then
+        event.unregister("mouseButtonDown", self._exitMenuHandler)
+        self._exitMenuHandler = nil
+    end
+
+    if self._simulateHandler then
+        event.unregister("simulate", self._simulateHandler)
+        self._simulateHandler = nil
     end
 end
 
 ---Suspend the menu during placement: tears down HUD and keyboard but preserves navigation state.
 function LiveCraftingMenu:suspend()
-    log:debug("Suspending Live Crafting Menu")
+    logger:debug("Suspending Live Crafting Menu")
     if not self.isActive then return end
 
-    self:unregisterKeyboardEvents()
+    self:unregisterEvents()
 
     if self.hud then
         self.hud:destroyHUD()
@@ -190,10 +210,10 @@ end
 
 ---Reopen the menu after placement, restoring the HUD from the preserved navigation state.
 function LiveCraftingMenu:reopen()
-    log:debug("Reopening Live Crafting Menu")
+    logger:debug("Reopening Live Crafting Menu")
     if self.isActive then return end
     if not self.navigation or not self.navigation:hasRecipes() then
-        log:debug("No valid navigation state, cannot reopen")
+        logger:debug("No valid navigation state, cannot reopen")
         return
     end
 
@@ -210,9 +230,9 @@ function LiveCraftingMenu:reopen()
     self.isActive = true
     activeMenu = self
 
-    self:registerKeyboardEvents()
+    self:registerEvents()
 
-    log:debug("Live Crafting Menu reopened")
+    logger:debug("Live Crafting Menu reopened")
 end
 
 ---Craft the currently selected recipe
@@ -220,7 +240,7 @@ function LiveCraftingMenu:craftCurrent()
     local recipe = self.navigation and self.navigation.currentRecipe
     if not recipe then return end
 
-    log:debug("Crafting recipe: %s", recipe.id)
+    logger:debug("Crafting recipe: %s", recipe.id)
 
     local canCraft, reason = recipe:meetsAllRequirements()
     if not canCraft then

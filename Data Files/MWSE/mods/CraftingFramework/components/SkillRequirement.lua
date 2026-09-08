@@ -54,7 +54,7 @@ function SkillRequirement:new(data)
     skillRequirement.maxProgress = data.maxProgress ---@diagnostic disable-line deprecated
     setmetatable(skillRequirement, self)
     self.__index = self
-    return skillRequirement
+    return skillRequirement --[[@as CraftingFramework.SkillRequirement]]
 end
 
 --[[

@@ -16,9 +16,9 @@ end
 ---@return string
 local function getPlacementModeName(mode)
     local names = {
-        free = "Free Placement",
-        align = "Align Placement",
-        snap = "Snap Placement"
+        free = "Free",
+        align = "Ground/Wall",
+        snap = "Snapping"
     }
     return names[mode] or mode
 end
@@ -36,28 +36,32 @@ local function buildStateKey(positioner)
     return table.concat({ placementMode, rotate, snap, shift, wallPin, upAxis }, "|")
 end
 
+local function initMenu(menu, positioner)
+
+    menu:destroyChildren()
+    menu.disabled = true
+    menu.absolutePosAlignX = 0.02
+    menu.absolutePosAlignY = 0.04
+    menu.color = {0, 0, 0}
+    menu.alpha = positioner.GUIDE_MENU_ALPHA
+    menu.width = positioner.GUIDE_MENU_WIDTH
+    menu.autoWidth = false
+    menu.autoHeight = true
+    menu.paddingAllSides = positioner.GUIDE_MENU_PADDING
+    menu.paddingLeft = positioner.GUIDE_MENU_PADDING_HORIZONTAL
+    menu.paddingRight = positioner.GUIDE_MENU_PADDING_HORIZONTAL
+    menu.flowDirection = "top_to_bottom"
+end
+
 ---Show keybind help overlay
 ---@param positioner CraftingFramework.Positioner
 function UI.showGuide(positioner)
     local menu = tes3ui.findHelpLayerMenu(positioner.id_guide)
 
-    if menu then
-        menu:destroyChildren()
-    else
+    if not menu then
         menu = tes3ui.createHelpLayerMenu{ id = positioner.id_guide, fixedFrame = true }
-        menu.disabled = true
-        menu.absolutePosAlignX = 0.02
-        menu.absolutePosAlignY = 0.04
-        menu.color = {0, 0, 0}
-        menu.alpha = positioner.GUIDE_MENU_ALPHA
-        menu.width = positioner.GUIDE_MENU_WIDTH
-        menu.autoWidth = false
-        menu.autoHeight = true
-        menu.paddingAllSides = positioner.GUIDE_MENU_PADDING
-        menu.paddingLeft = positioner.GUIDE_MENU_PADDING_HORIZONTAL
-        menu.paddingRight = positioner.GUIDE_MENU_PADDING_HORIZONTAL
-        menu.flowDirection = "top_to_bottom"
     end
+    initMenu(menu, positioner)
 
     -- Status section
     local statusHeader = menu:createLabel{ text = "Status:" }
@@ -87,7 +91,7 @@ function UI.showGuide(positioner)
     end
 
     -- Snap mode status
-    if positioner.currentSnapMatch then
+    if positioner.experimentalSnappingEnabled and positioner.currentSnapMatch then
         addStatusLine("Snapping", "ACTIVE", {0.2, 1.0, 0.2})
     end
 
@@ -118,6 +122,9 @@ function UI.showGuide(positioner)
     controlsHeader.color = {0.8, 0.8, 0.8}
     controlsHeader.borderBottom = 6
 
+    ---@param line string
+    ---@param verb string
+    ---@param scancode number? tes3.scanCode
     local function addLine(line, verb, scancode)
         local row = menu:createBlock{}
         row.widthProportional = 1.0
@@ -125,13 +132,17 @@ function UI.showGuide(positioner)
         row.borderTop = positioner.GUIDE_MENU_ROW_BORDER
         row.borderBottom = positioner.GUIDE_MENU_ROW_BORDER
         row:createLabel{ text = line }
-        local bind = row:createLabel{ text = verb .. getKeybindName(scancode) }
+        local keybindText = verb .. (scancode and getKeybindName(scancode) or "")
+        local bind = row:createLabel{ text = keybindText }
         bind.absolutePosAlignX = 1.0
     end
 
     addLine("Rotate", "Hold ", config.mcm.keybindRotate.keyCode)
+    addLine("Move backwards/forwards", "Scroll MouseWheel")
     addLine("Cycle Drop Mode", "Press ", config.mcm.keybindModeCycle.keyCode)
     addLine("Swap Up Axis", "Press ", config.mcm.keybindSwapUpAxis.keyCode)
+    addLine("Cancel", "Hold Shift + ", config.mcm.placementHotkey.keyCode)
+    addLine("Finish", "Press ", config.mcm.placementHotkey.keyCode)
 
     menu.visible = true
     menu:updateLayout()

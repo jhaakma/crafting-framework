@@ -78,8 +78,14 @@ config.mcmDefault = {
         keyCode = tes3.scanCode.lShift
     },
     defaultMaterialRecovery = 75,
-    snappingEnabled = true,
-    snapSearchRadius = 50,
+    -- Perfecter Placement settings
+    placementHotkeyEnabled = true,
+    placementHotkey = {
+        keyCode = tes3.scanCode.c,
+        isShiftDown = false,
+        isAltDown = false
+    },
+    placementStaticsEnabled = false,
 }
 
 config.save = function(newConfig)
@@ -100,6 +106,13 @@ config.mcm = setmetatable({}, {
     end
 })
 
+
+-- This is deliberately not part of MCM or the Framework's public API. It is a
+-- local development switch for unfinished placement experiments.
+config.experimental = mwse.loadConfig("craftingFramework-experimental", {
+    enableSnapping = false,
+    snapSearchRadius = 50,
+})
 
 local persistentDefault = {
     knownRecipes = {},
