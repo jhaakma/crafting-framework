@@ -84,6 +84,10 @@ function Validation.validateTarget(target, nonCrafted)
         return false, "Target not placeable"
     end
 
+    if not tes3.hasOwnershipAccess{ target = target } then
+        return false, "You cannot position someone else's property."
+    end
+
     -- Workaround to avoid dupe-on-load bug when moving non-persistent refs into another cell
     if target.sourceMod and not target.cell.isInterior then
         if canCarry(target.object) then
