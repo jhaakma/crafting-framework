@@ -135,6 +135,8 @@ function Material:use(count)
     local itemsUsed = {}
     local remaining = count
     for id, _ in pairs(self.ids) do
+        -- MWSE removes at least one item even when the requested count is zero.
+        if remaining <= 0 then break end
         local item = tes3.getObject(id)
         if item then
             local storedMaterials = MaterialStorage.getNearbyMaterials{
