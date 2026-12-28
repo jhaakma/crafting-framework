@@ -31,15 +31,7 @@ function Validation.validateActiveReference(positioner, endPlacementCallback)
     if positioner.active.sceneNode == nil then
         logger:debug("sceneNode missing, ending placement")
         tes3.messageBox{ message = "Item location was lost. Placement reset." }
-        positioner.active.position = positioner.itemInitialPos
-        positioner.active.orientation = positioner.itemInitialOri
-        endPlacementCallback()
-        return false
-    end
-
-    -- Drop item if player readies combat or casts a spell
-    if tes3.mobilePlayer.weaponReady then
-        logger:debug("weapon ready, drop active")
+        endPlacementCallback(true)
         return false
     end
 

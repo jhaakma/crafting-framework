@@ -1,7 +1,7 @@
 local Util = require("CraftingFramework.util.Util")
 local Indicator = require("CraftingFramework.components.Indicator")
 local logger = Util.createLogger("StaticActivator")
-local config = require("CraftingFramework.config")
+local placementState = require("CraftingFramework.components.Positioner.state")
 
 ---@class CraftingFramework.StaticActivator : CraftingFramework.StaticActivator.data
 ---@field indicator CraftingFramework.Indicator
@@ -49,6 +49,8 @@ local function blockScriptedActivate(e)
     isBlocked = e.doBlock
 end
 event.register("BlockScriptedActivate", blockScriptedActivate)
+-- The frame timer that would release a scripted activation can be discarded on load.
+event.register("loaded", function() isBlocked = nil end)
 
 function StaticActivator:doActivate()
     logger:debug("doActivate()")
@@ -74,7 +76,7 @@ end
 function StaticActivator.doTriggerActivate()
     logger:debug("doTriggerActivate()")
     local activationBlocked =
-        config.persistent.positioningActive
+        placementState.blocksActivation()
         or isBlocked
         or tes3ui.menuMode()
         or tes3.mobilePlayer.controlsDisabled

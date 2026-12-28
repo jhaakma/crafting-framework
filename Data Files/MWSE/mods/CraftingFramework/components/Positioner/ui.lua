@@ -1,5 +1,6 @@
 local config = require("CraftingFramework.config")
 local Util = require("CraftingFramework.util.Util")
+local EventHandlers = require("CraftingFramework.components.Positioner.eventHandlers")
 
 ---@class CraftingFramework.Positioner.UI
 local UI = {}
@@ -139,10 +140,17 @@ function UI.showGuide(positioner)
 
     addLine("Rotate", "Hold ", config.mcm.keybindRotate.keyCode)
     addLine("Move backwards/forwards", "Scroll MouseWheel")
-    addLine("Cycle Drop Mode", "Press ", config.mcm.keybindModeCycle.keyCode)
-    addLine("Swap Up Axis", "Press ", config.mcm.keybindSwapUpAxis.keyCode)
-    addLine("Cancel", "Hold Shift + ", config.mcm.placementHotkey.keyCode)
-    addLine("Finish", "Press ", config.mcm.placementHotkey.keyCode)
+    if not positioner.blockToggle then
+        addLine("Cycle Drop Mode", "Press ", config.mcm.keybindModeCycle.keyCode)
+    end
+    if EventHandlers.canSwapUpAxis(positioner) then
+        addLine("Swap Up Axis", "Press ", config.mcm.keybindSwapUpAxis.keyCode)
+    end
+    local binding = config.mcm.placementHotkey
+    local finish = config.mcm.placementHotkeyEnabled and mwse.mcm.getKeyComboName(binding) or "Activate"
+    local cancel = binding.isShiftDown and "Activate" or finish
+    addLine("Cancel", "Hold Shift + " .. cancel)
+    addLine("Finish", "Press " .. finish)
 
     menu.visible = true
     menu:updateLayout()

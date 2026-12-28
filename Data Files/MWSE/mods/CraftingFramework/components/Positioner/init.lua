@@ -23,6 +23,9 @@ local m1 = tes3matrix33.new()
 ---@field currentSnapMatch CraftingFramework.Positioner.SnapResult|nil
 ---@field upAxis CraftingFramework.UpAxis
 ---@field active tes3reference|nil The currently positioned reference, or nil if not active
+---@field handle Positioner.Handle|nil
+---@field initialNoCollision boolean|nil
+---@field initialMouseLookDisabled boolean|nil
 ---@field canSnap boolean Whether the active object can snap to other objects
 local Positioner = {
     maxReach = 100,
@@ -58,6 +61,13 @@ local settings = {
     snap = 'snap'
 }
 local endPlacement
+
+local function normalizeMode(mode)
+    if mode == "ground" or mode == "wall" or mode == "smart" then
+        return settings.align
+    end
+    return mode
+end
 
 local function finalPlacement()
     State.finalPlacement(Positioner, endPlacement)
@@ -110,15 +120,8 @@ local function simulatePlacement()
     end
 
     -- Drop item if player readies combat or casts a spell
-    if tes3.mobilePlayer.weaponReady then
-        logger:debug("simulatePlacement: weapon ready, drop active")
-        finalPlacement()
-        return
-    end
-
-    -- Drop item if no longer able to manipulate
-    if not config.persistent.positioningActive then
-        logger:debug("simulatePlacement: not positioningActive, drop active")
+    if tes3.mobilePlayer.weaponReady or tes3.mobilePlayer.castReady then
+        logger:debug("simulatePlacement: combat ready, drop active")
         finalPlacement()
         return
     end
@@ -272,85 +275,40 @@ local function simulatePlacement()
 end
 
 -- Create event handler closures
-local cellChanged = EventHandlers.createCellChangedHandler(Positioner, function() endPlacement() end)
+local cellChanged = EventHandlers.createCellChangedHandler(Positioner, function(cancel) endPlacement(cancel) end)
 
 
 -- On grabbing / dropping an item.
 Positioner.togglePlacement = function(e)
-    Positioner.maxReach = tes3.getPlayerActivationDistance() + Geometry.getWidth(Positioner)
-    e = e or { target = nil }
-
-    -- Migrate old placement settings to new system
-    local currentSetting = config.persistent.placementSetting
-    if currentSetting == "ground" or currentSetting == "wall" or currentSetting == "smart" then
-        logger:debug("Migrating old placement setting '%s' to 'align'", currentSetting)
-        config.persistent.placementSetting = "align"
-    elseif not currentSetting then
-        config.persistent.placementSetting = "align"
-    end
+    e = e or {}
 
     logger:debug("togglePlacement")
-    State.toggleBlockActivate()
     if Positioner.active then
+        State.toggleBlockActivate()
         logger:debug("togglePlacement: isActive, calling finalPlacement()")
         finalPlacement()
         return
     end
 
-    local target
-    if not e.target then
+    local target = e.target
+    local ray
+    if not target then
         logger:debug("togglePlacement: no target")
         if tes3.menuMode() then
             logger:debug("togglePlacement: menuMode, return")
             return
         end
-        local ray = tes3.rayTest({
+        ray = tes3.rayTest({
             position = tes3.getPlayerEyePosition(),
             direction = tes3.getPlayerEyeVector(),
-            ignore = { tes3.player, Positioner.active },
-            maxDistance = Positioner.maxReach,
-            root = config.persistent.placementSetting == "align"
+            ignore = { tes3.player },
+            maxDistance = tes3.getPlayerActivationDistance(),
+            root = normalizeMode(config.persistent.placementSetting) == settings.align
                 and tes3.game.worldLandscapeRoot or nil,
             accurateSkinned = true,
         })
 
         target = ray and ray.reference
-        if target and ray then
-            logger:debug("togglePlacement: ray found target, doing reach stuff")
-            Positioner.currentReach = ray and math.min(ray.distance, Positioner.maxReach)
-            -- Calculate offset from the look point to maintain object's current position
-            local eyePos = tes3.getPlayerEyePosition()
-            local eyeVec = tes3.getPlayerEyeVector()
-
-            -- Project the object's position onto the look ray to find the effective reach
-            -- This ensures the offset is calculated at the object's actual distance
-            local toObject = target.position - eyePos
-            local projectedDistance = toObject:dot(eyeVec)
-            local lookPoint = eyePos + eyeVec * projectedDistance
-
-            Positioner.offset = lookPoint - target.position
-            logger:debug("Calculated offset from look point at projected distance %s: %s", projectedDistance, Positioner.offset)
-        end
-    else
-        logger:debug("togglePlacement: e.target, doing reach stuff")
-        target = e.target
-        local eyePos = tes3.getPlayerEyePosition()
-        local eyeVec = tes3.getPlayerEyeVector()
-        local dist = target.position:distance(eyePos)
-
-        -- Add a buffer to the reach distance to ensure wall-mounted objects stay pinned
-        -- This allows the raycast to detect walls behind the object
-        local reachBuffer = 10
-        Positioner.currentReach = math.min(dist + reachBuffer, Positioner.maxReach)
-
-        -- Project the object's position onto the look ray to find the effective reach
-        -- This ensures the offset is calculated at the object's actual distance
-        local toObject = target.position - eyePos
-        local projectedDistance = toObject:dot(eyeVec)
-        local lookPoint = eyePos + eyeVec * projectedDistance
-
-        Positioner.offset = lookPoint - target.position
-        logger:debug("Calculated offset from look point at projected distance %s: %s", projectedDistance, Positioner.offset)
     end
 
     -- Validate target
@@ -367,9 +325,25 @@ Positioner.togglePlacement = function(e)
 
     ---@cast target tes3reference
 
+    -- Refusals must leave the player's hands, controls and preferred mode alone.
+    State.toggleBlockActivate()
+    if tes3.mobilePlayer.weaponReady then
+        tes3.mobilePlayer.weaponReady = false
+    elseif tes3.mobilePlayer.castReady then
+        tes3.mobilePlayer.castReady = false
+    end
+
     -- Calculate effective bounds including scale.
     Positioner.boundMin = target.object.boundingBox.min * target.scale
     Positioner.boundMax = target.object.boundingBox.max * target.scale
+    Positioner.maxReach = tes3.getPlayerActivationDistance() + Geometry.getWidth(Positioner)
+    local eye = tes3.getPlayerEyePosition()
+    local direction = tes3.getPlayerEyeVector()
+    -- For explicit targets include a small reach buffer to detect a wall behind them.
+    local distance = ray and ray.distance or target.position:distance(eye) + 10
+    Positioner.currentReach = math.min(distance, Positioner.maxReach)
+    local projectedDistance = (target.position - eye):dot(direction)
+    Positioner.offset = eye + direction * projectedDistance - target.position
 
     -- Detect and preserve the current upAxis from the object's orientation
     -- This allows re-grabbing objects that were placed with non-Z-up orientations
@@ -384,7 +358,6 @@ Positioner.togglePlacement = function(e)
     logger:debug("Detected upAxis: %s, height: %s", Positioner.upAxis, Positioner.height)
 
     -- Get exact ray to selection point, relative to 1st person camera.
-    local eye = tes3.getPlayerEyePosition()
     local basePos = target.position - tes3vector3.new(0, 0, Positioner.height or 0)
     Positioner.ray = tes3.worldController.armCamera.cameraRoot.worldTransform.rotation:transpose() * (basePos - eye)
     Positioner.playerLastOri = tes3.player.orientation:copy()
@@ -401,6 +374,7 @@ Positioner.togglePlacement = function(e)
     end
 
     Positioner.active = target
+    Positioner.initialNoCollision = target.hasNoCollision
     Positioner.active.hasNoCollision = true
 
     -- Initialize state for placement
@@ -411,8 +385,7 @@ Positioner.togglePlacement = function(e)
     Positioner.canSnap = Snapping.isSnappingEnabled(Positioner)
     logger:debug("togglePlacement: canSnap = %s", Positioner.canSnap)
 
-    local posConfig = PositioningConfig.getConfig(target.baseObject.id) or {}
-    logger:debug("togglePlacement: got positioning config: %s", posConfig.id or "none")
+    local posConfig = PositioningConfig.getConfigForObject(target.baseObject.id, target)
 
     -- Helper to resolve config values, skipping only nil, not false
     local function resolveConfig(...)
@@ -454,9 +427,8 @@ Positioner.togglePlacement = function(e)
         end
     end
 
-    if placementSetting ~= nil then
-        config.persistent.placementSetting = placementSetting
-    end
+    -- Legacy callers and item registrations may still supply wall/ground/smart.
+    config.persistent.placementSetting = normalizeMode(placementSetting)
 
     decals.applyDecals(Positioner.active, config.persistent.placementSetting)
     tes3.playSound{ sound = "Menu Click" }
@@ -467,15 +439,22 @@ Positioner.togglePlacement = function(e)
     logger:debug("togglePlacement: showing guide")
     Positioner.updateGuide()
 
-    config.persistent.positioningActive = true
+    State.beginPlacement()
     event.register("simulate", simulatePlacement)
 
-    event.trigger("CraftingFramework:StartPlacement", { reference = target })
+    local handle = {}
+    function handle.endPlacement()
+        if Positioner.handle == handle then endPlacement(true) end
+    end
+    Positioner.handle = handle
+    event.trigger("CraftingFramework:StartPlacement", { reference = target, handle = handle })
+    if Positioner.handle == handle then return handle end
 end
 
 --pre-declared above
-endPlacement = function()
-    State.endPlacement(Positioner, simulatePlacement, cellChanged, settings)
+endPlacement = function(cancel)
+    if not Positioner.active then return end
+    State.endPlacement(Positioner, simulatePlacement, cellChanged, settings, cancel)
 end
 
 
@@ -488,7 +467,7 @@ Positioner.setUpAxis = function(upAxis) setUpAxis(Positioner, upAxis) end
 local swapUpAxis = EventHandlers.createSwapUpAxisHandler(Positioner, Geometry.UpAxis)
 local onMouseScroll = EventHandlers.createMouseScrollHandler(Positioner)
 local blockActivation = EventHandlers.createBlockActivationHandler()
-local onActiveKey = EventHandlers.createActivateKeyHandler(function() Positioner.togglePlacement() end)
+local onActiveKey = EventHandlers.createActivateKeyHandler(Positioner, function() Positioner.togglePlacement() end)
 
 local function onInitialized()
     Positioner.shadow_model = tes3.loadMesh("craftingFramework/shadow.nif")
@@ -503,6 +482,7 @@ local function onInitialized()
     event.register("mouseWheel", onMouseScroll)
     event.register("activate", blockActivation, { priority = 500 })
     event.register("keyDown", onActiveKey, { priority = 100 })
+    event.register("mouseButtonDown", onActiveKey, { priority = 100 })
 end
 event.register("initialized", onInitialized)
 
@@ -515,6 +495,7 @@ event.register("initialized", onInitialized)
 ---@field blockToggle? boolean
 ---@field doFloat? boolean
 ---@field floatOffset? number
+---@field maxSteepness? number
 
 ---@class Positioner.Handle
 ---@field endPlacement fun() Cancel the current placement operation
@@ -522,22 +503,8 @@ event.register("initialized", onInitialized)
 ---@param e Positioner.startPositioning.params
 ---@return Positioner.Handle|nil handle A handle to control the placement, or nil if placement didn't start
 Positioner.startPositioning = function(e)
-    -- Put those hands away.
-    if (tes3.mobilePlayer.weaponReady) then
-        tes3.mobilePlayer.weaponReady = false
-    elseif (tes3.mobilePlayer.castReady) then
-        tes3.mobilePlayer.castReady = false
-    end
-    if e.placementSetting then
-        config.persistent.placementSetting = e.placementSetting
-    end
-    Positioner.togglePlacement(e)
-
-    -- Return a handle only if placement was successfully started
-    if Positioner.active then
-        return Positioner
-    end
-    return nil
+    if Positioner.active then return nil end
+    return Positioner.togglePlacement(e)
 end
 
 Positioner.endPlacement = endPlacement

@@ -95,8 +95,6 @@ function Placement.applyWallPinning(targetPos, eyePos, currentReach, active, bou
         -- This ensures consistent offset regardless of viewing angle
         local wallPos = rayResult.position
         local newPos = wallPos + rayResult.normal * offset
-        local distanceToWall = rayResult.distance - offset
-        local newPos = eyePos + rayVec * distanceToWall
 
         logger:trace("new targetPos: %s, normal: %s", newPos, rayResult.normal)
         return newPos, rayResult.normal

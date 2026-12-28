@@ -8,6 +8,24 @@ local logger = Util.createLogger("Positioner.State")
 ---@class CraftingFramework.Positioner.State
 local State = {}
 
+-- Keep activation blocked during placement and for the two frames after a drop.
+-- A new placement owns a new token, even if the same object is picked up again.
+local activationBlock
+function State.beginPlacement()
+    activationBlock = {}
+end
+
+function State.blocksActivation()
+    return activationBlock ~= nil
+end
+
+event.register("loaded", function()
+    activationBlock = nil
+    -- A save made while placing an object in older versions may still have this flag.
+    local saved = tes3.player and tes3.player.data[config.configPath]
+    if saved then saved.positioningActive = nil end
+end)
+
 ---Recreate a reference (disable then enable)
 ---@param ref tes3reference
 local function recreateRef(ref)
@@ -37,17 +55,18 @@ function State.finalPlacement(positioner, endPlacementCallback)
     endPlacementCallback()
 end
 
----End the placement session and clean up
----@param positioner CraftingFramework.Positioner
----@param simulatePlacementCallback function
----@param cellChangedCallback function
----@param settings table
-function State.endPlacement(positioner, simulatePlacementCallback, cellChangedCallback, settings)
-    logger:debug("endPlacement()")
+function State.endRotation(positioner)
+    if positioner.rotateMode then
+        tes3.mobilePlayer.mouseLookDisabled = positioner.initialMouseLookDisabled
+        positioner.initialMouseLookDisabled = nil
+        positioner.rotateMode = false
+    end
+end
 
+local function applyPlacement(positioner, settings, cancel)
     -- Check if shift is held to restore original position
-    if Util.isShiftDown() then
-        logger:debug("Shift held, restoring original position")
+    if cancel == true or (cancel == nil and Util.isShiftDown()) then
+        logger:debug("Restoring original position")
         positioner.active.position = positioner.itemInitialPos
         positioner.active.orientation = positioner.itemInitialOri
     else
@@ -77,31 +96,48 @@ function State.endPlacement(positioner, simulatePlacementCallback, cellChangedCa
 
     recreateRef(positioner.active)
     decals.applyDecals(positioner.active)
+    positioner.active.hasNoCollision = positioner.initialNoCollision
+end
+
+---End the placement session and clean up
+---@param positioner CraftingFramework.Positioner
+---@param simulatePlacementCallback function
+---@param cellChangedCallback function
+---@param settings table
+---@param cancel? boolean Explicit finish/cancel, or nil to use Shift.
+function State.endPlacement(positioner, simulatePlacementCallback, cellChangedCallback, settings, cancel)
+    logger:debug("endPlacement()")
+    local ref = positioner.active
+    if not ref.deleted then
+        applyPlacement(positioner, settings, cancel)
+    end
     event.unregister("simulate", simulatePlacementCallback)
     event.unregister("cellChanged", cellChangedCallback)
     tes3ui.suppressTooltip(false)
 
-    local ref = positioner.active
-    positioner.active.hasNoCollision = false
+    local handle = positioner.handle
+    positioner.handle = nil
+    positioner.initialNoCollision = nil
     positioner.active = nil
-    positioner.rotateMode = nil
+    State.endRotation(positioner)
     positioner.upAxis = 0  -- Reset to Z-up
     positioner.logicalOrientation = nil
     positioner.wasWallAligned = false
     positioner.canSnap = false
-    tes3.mobilePlayer.mouseLookDisabled = false
 
     local UI = require("CraftingFramework.components.Positioner.ui")
     UI.hideGuide(positioner)
 
-    -- Double frame delay to ensure everything is cleaned up
+    local block = activationBlock
     timer.delayOneFrame(function()
         timer.delayOneFrame(function()
-            config.persistent.positioningActive = nil
+            if activationBlock == block then
+                activationBlock = nil
+            end
         end)
     end)
 
-    event.trigger("CraftingFramework:EndPlacement", { reference = ref })
+    event.trigger("CraftingFramework:EndPlacement", { reference = ref, handle = handle })
 end
 
 ---Block activation events temporarily

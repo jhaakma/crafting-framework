@@ -44,7 +44,7 @@ local function getTarget()
             return target
         end
 
-        if config.mcm.placementStaticsEnabled then
+        if config.mcm.placementStaticsEnabled and target.object.objectType == tes3.objectType.static then
             return target
         end
 
@@ -62,30 +62,21 @@ event.register("keyDown", function(e)
     if not tes3.player then return end
     if tes3ui.menuMode() then return end
 
-    -- Check only the base keyCode to allow shift modifier
-    if e.keyCode == config.mcm.placementHotkey.keyCode then
-        local target = getTarget()
-        if Positioner.active then
-            logger:debug("Toggling positioner off")
-            Positioner.endPlacement()
-        elseif target then
-            logger:debug("Toggling positioner on")
-            local positionParams = {
-                target = target,
-                nonCrafted = true,
-            }
-            Positioner.startPositioning(positionParams)
-        end
-    else
-        logger:trace("Key pressed: %s", e.keyCode)
-    end
-end)
-
-event.register("weaponReadied", function(e)
-    if not config.mcm.placementHotkeyEnabled then return end
+    local binding = config.mcm.placementHotkey
+    if e.keyCode ~= binding.keyCode then return end
     if Positioner.active then
-        logger:debug("Weapon readied, ending positioner")
-        Positioner.endPlacement()
+        if Util.isKeyPressed(e, binding) then
+            Positioner.endPlacement(false)
+        elseif e.isShiftDown and not binding.isShiftDown then
+            -- Shift cancels in addition to the configured modifiers.
+            local cancel = setmetatable({ isShiftDown = true }, { __index = binding })
+            if Util.isKeyPressed(e, cancel) then Positioner.endPlacement(true) end
+        end
+    elseif Util.isKeyPressed(e, binding) then
+        local target = getTarget()
+        if target then
+            Positioner.startPositioning{ target = target, nonCrafted = true }
+        end
     end
 end)
 

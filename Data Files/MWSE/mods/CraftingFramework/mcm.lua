@@ -126,7 +126,7 @@ local function registerMCM()
 
     page:createKeyBinder{
         label = "Placement Hotkey",
-        description = "The hotkey to toggle the placement mode for items you are looking at. Default: G",
+        description = "The hotkey to toggle the placement mode for items you are looking at. Default: C",
         allowCombinations = true,
         variable = mwse.mcm.createTableVariable{ id = "placementHotkey", table = mcmConfig },
     }
