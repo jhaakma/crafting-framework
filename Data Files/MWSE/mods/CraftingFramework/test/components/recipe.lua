@@ -1,9 +1,10 @@
+local doUnitTests = false
+if not doUnitTests then return end
 local Recipe = require("CraftingFramework.components.Recipe")
 local Material = require("CraftingFramework.components.Material")
 local Tool = require("CraftingFramework.components.Tool")
 
 
-local doUnitTests = false
 local UnitWind = include("unitwind")
 if not UnitWind then return end
 UnitWind = UnitWind.new{

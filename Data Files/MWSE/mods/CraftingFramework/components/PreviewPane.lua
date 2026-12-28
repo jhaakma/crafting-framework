@@ -13,6 +13,7 @@ local log = Util.createLogger("PreviewPane")
 ---@field item tes3object|tes3armor|tes3weapon? The item object for rotation logic
 ---@field rotationAxis craftingFrameworkRotationAxis? Override rotation axis
 ---@field previewHeight number? Additional height offset for the preview
+---@field previewScale number? Multiplier applied after fitting the mesh
 
 ---@class CraftingFramework.PreviewPane
 ---@field width number
@@ -214,7 +215,7 @@ function PreviewPane:updatePreviewMesh(data)
     --Scale mesh to fit in preview pane (use 80% of height to leave some margin)
     local smallestDimension = math.min(self.width, self.height)
     local targetHeight = smallestDimension * 0.8
-    node.scale = targetHeight / maxDimension
+    node.scale = targetHeight / math.max(maxDimension, 0.001) * (data.previewScale or 1)
 
     do --add properties
         ---@diagnostic disable-next-line: undefined-field

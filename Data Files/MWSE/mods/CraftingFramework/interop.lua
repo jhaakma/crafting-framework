@@ -39,7 +39,7 @@ end
 ---@param id string
 ---@return CraftingFramework.Recipe recipe
 function interop.getRecipe(id)
-    return Recipe.registeredRecipes[id]
+    return Recipe.getRecipe(id)
 end
 ---@param id string
 function interop.learnRecipe(id)
@@ -67,7 +67,7 @@ end
 ---@param id string
 ---@return CraftingFramework.Material material
 function interop.getMaterials(id)
-    return Material.registeredMaterials[id]
+    return Material.getMaterial(id)
 end
 
 --Tool APIs

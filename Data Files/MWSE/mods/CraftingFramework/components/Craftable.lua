@@ -402,35 +402,33 @@ function Craftable:getMenuButtons(reference)
     return menuButtons
 end
 
-function Craftable:position(reference)
+---@param reference tes3reference
+---@param onPlacementStarted? fun(handle: Positioner.Handle|nil)
+function Craftable:position(reference, onPlacementStarted)
     local safeRef = tes3.makeSafeObjectHandle(reference)
     timer.delayOneFrame(function()
-        -- Put those hands away.
-        if (tes3.mobilePlayer.weaponReady) then
-            tes3.mobilePlayer.weaponReady = false
-        elseif (tes3.mobilePlayer.castReady) then
-            tes3.mobilePlayer.castReady = false
-        end
+        local handle
         if safeRef and safeRef:valid() then
-            -- Get positioning config (with backwards compatibility for craftable properties)
-            local posConfig = PositioningConfig.getConfigForObject(self.id, reference)
+            local target = safeRef:getObject()
+            -- A carried item and its placed object may use different IDs. Leave
+            -- unspecified options nil so the placed object's settings still apply.
+            local registered = PositioningConfig.getConfig(self.id) or {}
+            local function option(key)
+                if self[key] ~= nil then return self[key] end
+                return registered[key]
+            end
 
-            -- Override with craftable-specific values if set (backwards compatibility)
-            if self.placementSetting then posConfig.placementSetting = self.placementSetting end
-            if self.blockPlacementSettingToggle then posConfig.blockPlacementSettingToggle = self.blockPlacementSettingToggle end
-            if self.pinToWall then posConfig.pinToWall = self.pinToWall end
-            if self.floats then posConfig.doFloat = self.floats end
-            if self.floatOffset then posConfig.floatOffset = self.floatOffset end
-
-            Positioner.startPositioning{
-                target = reference,
-                placementSetting = posConfig.placementSetting,
-                blockToggle = posConfig.blockPlacementSettingToggle,
-                pinToWall = posConfig.pinToWall,
-                doFloat = posConfig.doFloat,
-                floatOffset = posConfig.floatOffset,
+            handle = Positioner.startPositioning{
+                target = target,
+                placementSetting = option("placementSetting"),
+                blockToggle = option("blockPlacementSettingToggle"),
+                pinToWall = option("pinToWall"),
+                doFloat = option("floats"),
+                floatOffset = option("floatOffset"),
+                maxSteepness = PositioningConfig.getConfigForObject(self.id, target).maxSteepness,
             }
         end
+        if onPlacementStarted then onPlacementStarted(handle) end
     end)
 end
 
@@ -555,54 +553,54 @@ end
 
 
 ---@param materialsUsed table<string, number> A table of material ids and the number of each used.
-function Craftable:craft(materialsUsed)
+function Craftable:craft(materialsUsed, onPlacementStarted)
     logger:debug("Craftable:craft %s", self.id)
     local reference
     local item
     if not self.noResult then
         if not self:isCarryable() then
             reference = self:place(materialsUsed)
-            self:position(reference)
+            if not reference then return false end
+            self:position(reference, onPlacementStarted)
         else
             item = tes3.getObject(self.id)
-            if item then
-                local count = self.resultAmount or 1
-                tes3.addItem{
-                    reference = tes3.player,
-                    item = item, ---@diagnostic disable-line: assign-type-mismatch
-                    playSound = false,
-                    count = count,
-
+            if not item then return false end
+            local count = self.resultAmount or 1
+            local added = tes3.addItem{
+                reference = tes3.player,
+                item = item, ---@diagnostic disable-line: assign-type-mismatch
+                playSound = false,
+                count = count,
+            }
+            if added == 0 then return false end
+            ---@type tes3itemData
+            local itemData
+            if count == 1 and item.maxCondition and self.recoverEquipmentMaterials then
+                itemData = tes3.addItemData{
+                    to = tes3.player,
+                    item = item,---@diagnostic disable-line: assign-type-mismatch
                 }
-                ---@type tes3itemData
-                local itemData
-                if count == 1 and item.maxCondition and self.recoverEquipmentMaterials then
-                    itemData = tes3.addItemData{
-                        to = tes3.player,
-                        item = item,---@diagnostic disable-line: assign-type-mismatch
-                    }
-                    itemData.data.materialsUsed = materialsUsed
-                    itemData.data.materialRecovery = self.materialRecovery
-                end
+                itemData.data.materialsUsed = materialsUsed
+                itemData.data.materialRecovery = self.materialRecovery
+            end
 
-                local successMessage
-                if self.successMessageCallback then
-                    successMessage = self:successMessageCallback{
-                        craftable = self,
-                        reference = reference,
-                        item = item, ---@diagnostic disable-line: assign-type-mismatch
-                        materialsUsed = materialsUsed,
-                        resultAmount = self.resultAmount
-                    }
-                else
-                    successMessage = string.format("You successfully crafted %s%s.",
-                        item.name,
-                        self.resultAmount and string.format(" x%d", self.resultAmount) or ""
-                    )
-                end
-                if successMessage and successMessage ~= "" then
-                    tes3.messageBox(successMessage)
-                end
+            local successMessage
+            if self.successMessageCallback then
+                successMessage = self:successMessageCallback{
+                    craftable = self,
+                    reference = reference,
+                    item = item, ---@diagnostic disable-line: assign-type-mismatch
+                    materialsUsed = materialsUsed,
+                    resultAmount = self.resultAmount
+                }
+            else
+                successMessage = string.format("You successfully crafted %s%s.",
+                    item.name,
+                    self.resultAmount and string.format(" x%d", self.resultAmount) or ""
+                )
+            end
+            if successMessage and successMessage ~= "" then
+                tes3.messageBox(successMessage)
             end
         end
     end
@@ -616,6 +614,8 @@ function Craftable:craft(materialsUsed)
         }
     end
     logger:debug("Craftable:craft %s done", self.id)
+    if not reference and onPlacementStarted then onPlacementStarted(nil) end
+    return true
 end
 
 function Craftable:place(materialsUsed)
@@ -640,6 +640,7 @@ function Craftable:place(materialsUsed)
         position = position,
         scale = self.scale,
     }
+    if not reference then return end
     reference.data.crafted = true
     reference.data.positionerMaxSteepness = self.maxSteepness
     reference.data.materialsUsed = materialsUsed

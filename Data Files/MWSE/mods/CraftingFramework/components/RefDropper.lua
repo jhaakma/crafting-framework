@@ -60,14 +60,21 @@ function RefDropper:drop(reference)
             cell = reference.cell,
             scale = self.scale,
         }
+        if not newRef then return end
         local refStack = RefStack:new{
             reference = reference,
+            logger = logger,
         }
-        if refStack then
+        if refStack and self.returnExcess then
             logger:debug("Returning excess items")
             refStack:returnExcess()
         end
-        reference:delete()
+        if refStack then
+            -- One item became the replacement. Leave any unreturned units in the world.
+            refStack:reduce(1)
+        else
+            reference:delete()
+        end
         reference = newRef
     else
         logger:debug("Setting %s scale to %s", reference, self.scale)

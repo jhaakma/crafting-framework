@@ -13,6 +13,20 @@ local LiveCraftingMenu = {}
 ---The currently active live crafting menu (singleton)
 ---@type CraftingFramework.LiveCraftingMenu?
 local activeMenu = nil
+local suspended
+
+local function clearPending()
+    if not suspended then return end
+    if suspended.listener then
+        event.unregister("CraftingFramework:EndPlacement", suspended.listener)
+    end
+    suspended = nil
+end
+
+event.register("load", function()
+    clearPending()
+    if activeMenu then activeMenu:close() end
+end)
 
 ---Create a new live crafting menu instance
 ---@param menuActivator CraftingFramework.MenuActivator The menu activator configuration
@@ -28,6 +42,7 @@ end
 
 ---Open the live crafting menu
 function LiveCraftingMenu:open()
+    clearPending()
     logger:debug("Opening Live Crafting Menu: %s", self.id)
 
     -- Close any existing menu
@@ -80,6 +95,7 @@ end
 
 ---Close the live crafting menu
 function LiveCraftingMenu:close()
+    if suspended and suspended.menu == self then clearPending() end
     logger:debug("Closing Live Crafting Menu")
 
     if not self.isActive then return end
@@ -217,10 +233,7 @@ function LiveCraftingMenu:reopen()
         return
     end
 
-    -- Close any other menu that may have taken over
-    if activeMenu then
-        activeMenu:close()
-    end
+    if activeMenu then return end
 
     -- Recreate HUD
     self.hud = LiveCraftingHUD:new()
@@ -250,17 +263,29 @@ function LiveCraftingMenu:craftCurrent()
 
     local menu = self
 
-    -- Register one-shot handler to reopen after the placed item's positioning ends
-    local function onEndPlacement()
-        event.unregister("CraftingFramework:EndPlacement", onEndPlacement)
-        menu:reopen()
+    clearPending()
+    local pending = {menu = self}
+    suspended = pending
+    local function resume()
+        if suspended ~= pending then return end
+        clearPending()
+        if not activeMenu then menu:reopen() end
     end
-    event.register("CraftingFramework:EndPlacement", onEndPlacement, { priority = -100 })
+    local function onPlacementStarted(handle)
+        if suspended ~= pending then return end
+        if not handle then return resume() end
+        pending.listener = function(e)
+            if e.handle == handle then resume() end
+        end
+        event.register("CraftingFramework:EndPlacement", pending.listener, {priority = -100})
+    end
 
     -- Hide HUD during placement but keep navigation state for reopen
     self:suspend()
 
     recipe:craft{
+        onPlacementStarted = onPlacementStarted,
+        onFailure = resume,
         defaultCraftTime = menu.defaultCraftTime,
         timePasses = menu.doesTimePass and menu:doesTimePass() or false,
         defaultSoundType = menu.defaultCraftSoundType

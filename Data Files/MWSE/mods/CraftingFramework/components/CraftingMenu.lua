@@ -69,6 +69,7 @@ local uiids = {
 function CraftingMenu:new(menuActivator)
     local craftingMenu = setmetatable(table.copy(menuActivator), self)
     craftingMenu.showCategories = menuActivator.defaultShowCategories
+    craftingMenu.collapseCategories = menuActivator.collapseByDefault == true
     craftingMenu.currentFilter = menuActivator.defaultFilter
     craftingMenu.currentSorter = menuActivator.defaultSort
     craftingMenu.categories = {}
@@ -77,6 +78,10 @@ function CraftingMenu:new(menuActivator)
 end
 
 function CraftingMenu:closeMenu()
+    if self.pendingRecipe then
+        self.pendingRecipe:cancelCraft()
+        self.pendingRecipe = nil
+    end
     log:debug("Closing Menu")
     local menu = tes3ui.findMenu(uiids.craftingMenu)
     if menu then
@@ -101,7 +106,7 @@ end
 
 ---@param e? { button: tes3uiElement, withNewRecipe: boolean }
 function CraftingMenu:craftItem(e)
-    if not self.selectedRecipe then return end
+    if not self.selectedRecipe or self.pendingRecipe then return end
     e = e or {}
     log:debug("CraftingMenu:craftItem")
     local keepMenuOpen = self.selectedRecipe:doKeepMenuOpen()
@@ -110,10 +115,18 @@ function CraftingMenu:craftItem(e)
         e.button.disabled = true
     end
 
+    self.pendingRecipe = self.selectedRecipe
     self.selectedRecipe:craft{
+        onFailure = function()
+            if not self.pendingRecipe then return end
+            self.pendingRecipe = nil
+            self:updateMenu(true)
+        end,
         defaultCraftTime = self.defaultCraftTime,
         timePasses = self.doesTimePass and self:doesTimePass(),
         afterCallback = function()
+            if not self.pendingRecipe then return end
+            self.pendingRecipe = nil
             log:debug("crafting done, setting widget")
             if keepMenuOpen then
                 self:updateMenu(e.withNewRecipe)
@@ -314,7 +327,8 @@ end
 function CraftingMenu:createToolTooltip(toolReq)
     local tool = toolReq.tool
     if not tool then return end
-    if #tool.ids == 0 then return end
+    local ids = tool:getToolIds()
+    if not next(ids) then return end
     local tooltip = tes3ui.createTooltipMenu()
     local outerBlock = tooltip:createBlock()
     outerBlock.flowDirection = "top_to_bottom"
@@ -330,7 +344,7 @@ function CraftingMenu:createToolTooltip(toolReq)
     local header =  outerBlock:createLabel{ text = tool.name}
     header.color = tes3ui.getPalette("header_color")
 
-    for id, _ in pairs(tool:getToolIds()) do
+    for id in pairs(ids) do
         log:debug("Tool Id: %s", id)
         local item = tes3.getObject(id)
         if item then
@@ -616,7 +630,7 @@ function CraftingMenu:getRecipeForMaterial(material)
     --check if the recipelist has a recipe that produces any of the items for this material
     for _, recipe in ipairs(self.recipes) do
         log:trace("Checking recipe %s. Craftable ID: %s", recipe.craftable:getName(), recipe.craftable.id)
-        if material:itemIsMaterial(recipe.craftable.id) then
+        if recipe:isKnown() and material:itemIsMaterial(recipe.craftable.id) then
             if recipe:meetsAllRequirements() then
                 log:trace("Recipe %s is craftable", recipe.craftable:getName())
                 return recipe
@@ -659,7 +673,7 @@ function CraftingMenu:createMaterialButton(materialReq, list)
             requirement.text = requirement.text .. " (Click to craft)"
 
             requirement:register("mouseClick", function()
-                if materialRecipe.isCrafting then
+                if materialRecipe.isCrafting or not materialRecipe:isKnown() then
                     log:debug("Material %s is already crafting", material:getName())
                     return
                 end
@@ -769,6 +783,7 @@ function CraftingMenu:updatePreviewPane()
         item = self.selectedRecipe:getItem(),
         rotationAxis = self.selectedRecipe.craftable.rotationAxis,
         previewHeight = self.selectedRecipe.craftable.previewHeight or 0,
+        previewScale = self.selectedRecipe.craftable.previewScale,
     }
 
     self.previewPane:updatePreview(previewData)
@@ -845,7 +860,7 @@ function CraftingMenu:recipeMatchesSearch(recipe)
                  or self.searchText == ""
                  or self.searchText == "Search... "
     if isEmpty then return true end
-    return string.find(recipe.craftable:getName():lower(), self.searchText:lower())
+    return string.find(recipe.craftable:getName():lower(), self.searchText:lower(), 1, true)
 end
 
 ---@param recipes CraftingFramework.Recipe[]
@@ -1059,6 +1074,8 @@ function CraftingMenu:createPreviewPane(parent)
     self.previewPane = PreviewPane:new({
         width = self.previewWidth,
         height = self.previewHeight,
+        -- PreviewPane subtracts its height to calculate childOffsetY.
+        yOffset = self.previewYOffset and (self.previewHeight + self.previewYOffset),
 
         parentElement = border,
     })
@@ -1237,6 +1254,13 @@ function CraftingMenu:openCraftingMenu()
     if self.menu then self.menu:destroy() end
     self.menu = tes3ui.createMenu{ id = uiids.craftingMenu, fixedFrame = true }
     activeMenu = self
+    self.menu:register("destroy", function()
+        if self.pendingRecipe then
+            self.pendingRecipe:cancelCraft()
+            self.pendingRecipe = nil
+        end
+        if activeMenu == self then activeMenu = nil end
+    end)
     self.menu.minWidth = self.menuWidth
     self.menu.minHeight = self.menuHeight
     self:createTitleBlock(self.menu)

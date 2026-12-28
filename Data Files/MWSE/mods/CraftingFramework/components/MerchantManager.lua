@@ -344,15 +344,16 @@ function MerchantManager:processMerchant(merchantRef)
     if not containerData then return end
     self.logger:debug("Processing merchant %s", merchantRef.id)
     local containerRef = self:getExistingContainer(merchantRef)
-    if containerRef then
-        if not self:enabledForMerchant(merchantRef) then
+    if not self:enabledForMerchant(merchantRef) then
+        if containerRef then
             self.logger:debug("Merchant %s is not enabled for merchant containers, removing container", merchantRef.id)
             containerRef:disable()
             containerRef:delete()
             self:clearContentsData(merchantRef)
-            return
         end
-    else
+        return
+    end
+    if not containerRef then
         self.logger:debug("Existing container not found")
         containerRef = self:createContainer(merchantRef)
         if not containerRef then

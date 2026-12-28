@@ -47,7 +47,7 @@ local log = Util.createLogger("MenuActivator")
 ---@field menuHeight? number *Default*: `800`. This controls the height of the crafting menu.
 ---@field previewHeight? number *Default*: `270`. This controls the height of the preview area.
 ---@field previewWidth? number *Default*: `270`. This controls the width of the preview area.
----@field previewYOffset? number *Default*: `-200`. This controls the y-offset of the preview area.
+---@field previewYOffset? number Vertical offset of the preview area. Defaults to automatic centering.
 ---@field showCollapseCategoriesButton? boolean *Default*: `true`. This controls whether the collapse categories button will be shown or not.
 ---@field showCategoriesButton? boolean *Default*: `true`. This controls whether the categories button will be shown or not.
 ---@field showFilterButton? boolean *Default*: `true`. This controls whether the filter button will be shown or not.
@@ -84,7 +84,7 @@ local MenuActivator = {
             menuHeight = { type = "number", default = 800, required = false },
             previewHeight = { type = "number", default = 270, required = false },
             previewWidth = { type = "number", default = 270, required = false },
-            previewYOffset = { type = "number", default = -200, required = false },
+            previewYOffset = { type = "number", required = false },
             showCollapseCategoriesButton = { type = "boolean", default = true, required = false },
             showCategoriesButton = { type = "boolean", default = true, required = false },
             showFilterButton = { type = "boolean", default = true, required = false },
@@ -164,12 +164,11 @@ function MenuActivator:registerEvents()
         end)
     elseif self.type == "equip" then
         event.register("equip", function(e)
-            if e.item.id:lower() == self.id:lower() then
+            if e.reference == tes3.player and e.item.id:lower() == self.id:lower() then
                 self:openMenu()
                 if self.blockEvent ~= false then
                     return false
                 end
-                return false
             end
         end)
     elseif self.type == "event" then

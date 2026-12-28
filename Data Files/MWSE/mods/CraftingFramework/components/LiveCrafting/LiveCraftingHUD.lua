@@ -200,7 +200,8 @@ function LiveCraftingHUD:updateHUD(currentRecipe, leftRecipe, rightRecipe, categ
             previewMesh = currentRecipe.previewMesh,
             item = tes3.getObject(currentRecipe.craftable.id),
             rotationAxis = currentRecipe.rotationAxis,
-            previewHeight = currentRecipe.previewHeight
+            previewHeight = currentRecipe.craftable.previewHeight or currentRecipe.previewHeight,
+            previewScale = currentRecipe.craftable.previewScale,
         })
     end
 
@@ -214,7 +215,8 @@ function LiveCraftingHUD:updateHUD(currentRecipe, leftRecipe, rightRecipe, categ
                 previewMesh = leftRecipe.previewMesh,
                 item = tes3.getObject(leftRecipe.craftable.id),
                 rotationAxis = leftRecipe.rotationAxis,
-                previewHeight = leftRecipe.previewHeight
+                previewHeight = leftRecipe.craftable.previewHeight or leftRecipe.previewHeight,
+                previewScale = leftRecipe.craftable.previewScale,
             })
         else
             self.leftPreview:clearPreview()
@@ -229,7 +231,8 @@ function LiveCraftingHUD:updateHUD(currentRecipe, leftRecipe, rightRecipe, categ
                 previewMesh = rightRecipe.previewMesh,
                 item = tes3.getObject(rightRecipe.craftable.id),
                 rotationAxis = rightRecipe.rotationAxis,
-                previewHeight = rightRecipe.previewHeight
+                previewHeight = rightRecipe.craftable.previewHeight or rightRecipe.previewHeight,
+                previewScale = rightRecipe.craftable.previewScale,
             })
         else
             self.rightPreview:clearPreview()
@@ -258,7 +261,8 @@ function LiveCraftingHUD:requirementsChanged(recipe)
     end
 
     local Material = require("CraftingFramework.components.Material")
-    local currentState = {}
+    local currentState = { recipe = recipe }
+    currentState.canCraft, currentState.reason = recipe:meetsAllRequirements()
 
     -- Check materials
     if recipe.materials then
@@ -275,6 +279,7 @@ function LiveCraftingHUD:requirementsChanged(recipe)
         for i, skillReq in ipairs(recipe.skillRequirements) do
             local current = skillReq:getCurrent()
             if current then
+                currentState["value_" .. i] = current
                 currentState["skill_" .. i] = skillReq:check()
             end
         end
@@ -374,22 +379,15 @@ function LiveCraftingHUD:updateRequirements(recipe, forceUpdate)
 
     -- Skill requirements section
     if recipe.skillRequirements and #recipe.skillRequirements > 0 then
-        local hasVisibleSkills = false
         for _, skillReq in ipairs(recipe.skillRequirements) do
-            if skillReq:getCurrent() then
-                hasVisibleSkills = true
-            end
-        end
-
-        if hasVisibleSkills then
-            for _, skillReq in ipairs(recipe.skillRequirements) do
+            local current = skillReq:getCurrent()
+            if current then
                 local skillsBlock = createRequirementBlock(self.requirementsBlock)
 
                 local skillsLabel = skillsBlock:createLabel({ text = "Skills:" })
                 skillsLabel.color = tes3ui.getPalette(tes3.palette.headerColor)
 
                 local skillName = skillReq:getSkillName()
-                local current = skillReq:getCurrent()
                 local required = skillReq.requirement
                 local skillText = string.format("%s: %d/%d", skillName, current, required)
                 local label = skillsBlock:createLabel({ text = skillText })
@@ -479,7 +477,13 @@ end
 function LiveCraftingHUD:updateStatusLabel(recipe)
     if self.statusLabel then
         if recipe then
-            local canCraft, reason = recipe:meetsAllRequirements()
+            local state = self.cachedRequirementsState
+            local canCraft, reason
+            if state and state.recipe == recipe then
+                canCraft, reason = state.canCraft, state.reason
+            else
+                canCraft, reason = recipe:meetsAllRequirements()
+            end
             if canCraft then
                 self.statusLabel.text = "Can craft"
                 self.statusLabel.color = { 0.4, 0.9, 0.4 }

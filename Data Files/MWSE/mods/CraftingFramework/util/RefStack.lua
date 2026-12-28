@@ -67,13 +67,13 @@ function RefStack:returnExcess()
     end
     local excessCount = stackCount - 1
     self.logger:debug("Returning %s items to player inventory", excessCount)
-    tes3.addItem{
+    local added = tes3.addItem{
         reference = tes3.player,
         item = self.reference.object,---@diagnostic disable-line
         count = excessCount,
         playSound = false,
     }
-    self:reduce(excessCount)
+    if added and added > 0 then self:reduce(added) end
 end
 
 return RefStack
