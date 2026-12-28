@@ -22,11 +22,11 @@ local InventorySelectMenu = {}
 ---@type table<inventorySelectFilter, inventorySelectFilterFunction>
 local filterMapping = {
     alembic = function(e)
-        return e.item.objectType ~= tes3.objectType.apparatus
+        return e.item.objectType == tes3.objectType.apparatus
         and e.item.type --[[@as tes3apparatus]] == tes3.apparatusType.alembic
     end,
     calcinator = function(e)
-        return e.item.objectType ~= tes3.objectType.apparatus
+        return e.item.objectType == tes3.objectType.apparatus
         and e.item.type --[[@as tes3apparatus]] == tes3.apparatusType.calcinator
     end,
     enchanted = function(e) --filters for NON-enchanted
@@ -36,8 +36,8 @@ local filterMapping = {
         return e.item.objectType == tes3.objectType.ingredient
     end,
     mortar = function(e)
-        return e.item.objectType ~= tes3.objectType.apparatus
-        and e.item.type --[[@as tes3apparatus]] == tes3.apparatusType.mortarPestle
+        return e.item.objectType == tes3.objectType.apparatus
+        and e.item.type --[[@as tes3apparatus]] == tes3.apparatusType.mortarAndPestle
     end,
     quickUse = function(e)
         local filterEventData = {
@@ -47,14 +47,22 @@ local filterMapping = {
             itemData = e.itemData,
             type = "quick"
         }
-        local result = event.trigger("filterInventorySelect", filterEventData)
-        return result.filter == true
+        local result = event.trigger("filterInventorySelect", filterEventData, {filter = "quick"})
+        -- An unset override leaves eligibility to MWSE's quick-use filter.
+        return result.filter ~= false
     end,
     retort = function(e)
-        return e.item.objectType ~= tes3.objectType.apparatus
+        return e.item.objectType == tes3.objectType.apparatus
         and e.item.type --[[@as tes3apparatus]] == tes3.apparatusType.retort
     end,
+    soulGemFilled = function(e)
+        return e.item.objectType == tes3.objectType.miscItem and e.item.isSoulGem
+            and e.itemData ~= nil and e.itemData.soul ~= nil
+    end,
 }
+filterMapping.soulgemFilled = filterMapping.soulGemFilled -- legacy MWSE spelling
+
+local function acceptAll() return true end
 
 ---@param reference tes3reference
 ---@param filter inventorySelectFilterFunction
@@ -83,8 +91,9 @@ end
 
 ---@param filter inventorySelectFilter|inventorySelectFilterFunction
 local function referenceHasItems(filter, reference)
+    if CarryableContainer.isBrokenStorage(reference) then return false end
     if type(filter) == "string" then
-        filter = filterMapping[filter]
+        filter = assert(filterMapping[filter], "Unknown inventory select filter " .. filter)
     end
     return checkItemsAgainstFilter(reference, filter)
 end
@@ -99,8 +108,6 @@ function InventorySelectMenu.closeSideMenu()
         logger:debug("Destroying inventory select menu sidebar")
         menu:destroy()
         tes3ui.leaveMenuMode()
-    else
-        logger:error("No inventory select menu sidebar to destroy")
     end
 end
 
@@ -267,6 +274,9 @@ end
 ---Open an inventory select menu with a sidebar of containers
 ---@param e CraftingFramework.showInventorySelectMenu.params
 function InventorySelectMenu.open(e)
+    -- MWSE requires an explicit filter even for an unrestricted selection.
+    e = table.copy(e)
+    e.filter = e.filter or acceptAll
     e.reference = e.reference or tes3.player
 
     ---@type CraftingFramework.InventorySelectMenu.containerInfo[]
@@ -287,7 +297,7 @@ function InventorySelectMenu.open(e)
     if containers and #containers > 0 then
         for _, container in ipairs(containers) do
             local containerRef = container:getContainerRef()
-            if containerRef and referenceHasItems(e.filter, containerRef) then
+            if containerRef and container:canManage(containerRef) and referenceHasItems(e.filter, containerRef) then
                 table.insert(containerInfoList, {
                     reference = containerRef,
                     icon = "icons\\"..container.item.icon
@@ -297,10 +307,17 @@ function InventorySelectMenu.open(e)
     end
 
     if #containerInfoList == 0 then
-        tes3.messageBox(e.noResultsText)
         if e.noResultsCallback then
             e.noResultsCallback(e)
         end
+        local message = e.noResultsText
+        if not message then
+            local id = tes3.gmst.sInventorySelectNoItems
+            if e.filter == "ingredients" then id = tes3.gmst.sInventorySelectNoIngredients end
+            if e.filter == "soulGemFilled" or e.filter == "soulgemFilled" then id = tes3.gmst.sInventorySelectNoSoul end
+            message = tes3.findGMST(id).value
+        end
+        tes3.messageBox(message)
         return
     end
     InventorySelectMenu.doOpenMenu(e, containerInfoList, 1)

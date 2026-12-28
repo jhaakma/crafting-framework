@@ -5,14 +5,8 @@ local Container = require("CraftingFramework.carryableContainers.components.Cont
 local Craftable = require("CraftingFramework.components.Craftable")
 
 local function getCarryableFromMenu(menu)
-    local miscId = Container.getOpenContainerMiscId(menu)
-    if not miscId then return nil end
-    local miscObject = tes3.getObject(miscId) --[[@as tes3misc]]
-    if not miscObject then return nil end
-    local carryable = CarryableContainer:new{
-        item = miscObject
-    }
-    return carryable
+    local ref = Container.getMenuReference(menu)
+    if ref then return CarryableContainer:new{ containerRef = ref } end
 end
 
 
@@ -128,7 +122,11 @@ local function onTooltip(e)
     end
 
     --Display current/max weight
-    local containerRef = carryable:getContainerRef()
+    local containerRef, reason = carryable:getContainerRef()
+    if reason then
+        e.tooltip:createLabel{ text = "Storage unavailable. Open to check for recovery." }
+        return
+    end
     local currentWeight
     local maxWeight
     if containerRef then

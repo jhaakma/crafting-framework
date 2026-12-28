@@ -31,6 +31,7 @@ local util = require("CraftingFramework.util.Util")
 ---@alias CopiedObjects.onLoadCallback fun(original: _tes3objectAny, copy: _tes3objectAny)
 
 ---@class CopiedObjects.trackedObjectData
+---@field isCopy? boolean Registered only for the current save
 ---@field id string The ID of the object to track copies of
 ---@field onCopied? CopiedObjects.onCopiedCallback This function is called when a copy of the object is created
 ---@field onLoad? CopiedObjects.onLoadCallback This function is called when a copy of the object is loaded
@@ -38,13 +39,19 @@ local util = require("CraftingFramework.util.Util")
 ---@class CraftingFramework.CopiedObjects
 local CopiedObjects = {
     trackedObjects = {},
+    trackedCopies = {},
     logger = util.createLogger("CopiedObjects")
 }
 
 ---Register an object Id to track copies of
 ---@param e CopiedObjects.trackedObjectData
 function CopiedObjects.register(e)
-    CopiedObjects.trackedObjects[e.id:lower()] = e
+    local id = e.id:lower()
+    if e.isCopy or CopiedObjects.registeringCopy == id then
+        CopiedObjects.trackedCopies[id] = e
+    else
+        CopiedObjects.trackedObjects[id] = e
+    end
 end
 
 ---Returns the original ID of a copied object, or the original ID if it is not a copy
@@ -77,7 +84,8 @@ end
 ---@param id string The ID of the object to get data for
 ---@return CopiedObjects.trackedObjectData
 function CopiedObjects.getTrackedObjectData(id)
-    return CopiedObjects.trackedObjects[id:lower()]
+    id = id:lower()
+    return CopiedObjects.trackedCopies[id] or CopiedObjects.trackedObjects[id]
 end
 
 ---Returns a table of copied objects, keyed by the original object's ID

@@ -3,6 +3,8 @@ local config = {}
 config.configPath = "carryableContainers"
 config.registeredItemFilters = {}
 config.registeredContainers = {}
+config.registeredCopies = {}
+event.register("loaded", function() config.registeredCopies = {} end, { priority = 600 })
 
 ---MCM
 ---@class CarryableContainers.config.MCM
@@ -18,29 +20,28 @@ config.save = function()
 end
 
 ---Persistent
+local PersistentData = require("CraftingFramework.util.PersistentData")
 ---@class CarryableContainers.config.persistent
-local persistentDefault = {
-    ---@type table<string, string> key: container copy id, value: container base id
+---@field miscCopyToBaseMapping table<string,string>
+---@field miscCopyToContainerMapping table<string,string>
+---@field containerToMiscCopyMapping table<string,string>
+---@field containerCopies table<string,string>
+---@field pendingStorage table<string,boolean>
+---@field retiredCopies table<string,boolean>
+config.persistent = PersistentData.new(config.configPath, {
     miscCopyToBaseMapping = {},
     miscCopyToContainerMapping = {},
     containerToMiscCopyMapping = {},
-    ---@type table<string, string> A map between original and copied misc container Ids. Used to register copied containers on load
-    containerCopies = {},
-}
----@type CarryableContainers.config.persistent
-config.persistent = setmetatable({}, {
-    __index = function(_, key)
-        if not tes3.player then return end
-        tes3.player.data[config.configPath] = tes3.player.data[config.configPath] or {}
-        table.copymissing(tes3.player.data[config.configPath], persistentDefault)
-        return tes3.player.data[config.configPath][key]
-    end,
-    __newindex = function(_, key, value)
-        if not tes3.player then return end
-        tes3.player.data[config.configPath] = tes3.player.data[config.configPath] or {}
-        table.copymissing(tes3.player.data[config.configPath], persistentDefault)
-        tes3.player.data[config.configPath][key] = value
-    end
+    containerCopies = {}, -- legacy copied item registrations
+    pendingStorage = {}, -- only newly created copies may allocate storage
+    retiredCopies = {}, -- previous owners after enchantment
 })
+
+-- Older enchanted copies may have a saved parent but no direct base entry.
+-- Use the runtime registration without rewriting ownership during load.
+function config.getCopyBase(id)
+    local instance = config.registeredCopies[id]
+    return config.persistent.miscCopyToBaseMapping[id] or (instance and instance.copyBaseId)
+end
 
 return config

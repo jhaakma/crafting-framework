@@ -17,6 +17,8 @@ local ItemFilter = require("CraftingFramework.carryableContainers.components.Ite
 local Container = require("CraftingFramework.carryableContainers.components.Container")
 local RefStack = require("CraftingFramework.util.RefStack")
 local CopiedObjects = require("CraftingFramework.copiedObjects")
+local Storage = require("CraftingFramework.carryableContainers.storage")
+local Recovery = require("CraftingFramework.carryableContainers.recovery")
 
 local MAX_CAPACITY = 65535
 
@@ -34,6 +36,7 @@ local MAX_CAPACITY = 65535
 ---@field scale number? The scale of the placed container
 ---@field openFromInventory? fun(self:CarryableContainer)
 ---@field onCopyCreated? fun(self:CarryableContainer, data:CarryableContainer.onCopyCreatedData)
+---@field onCopyLoaded? fun(self:CarryableContainer, data:CarryableContainer.onCopyCreatedData) Override the legacy registration hook when restoring a saved copy.
 ---@field getWeightModifier? fun(self:CarryableContainer):number Override function to get the weight modifier for this container
 ---@field getWeightModifierText? fun(self:CarryableContainer):string Override function to get the weight modifier text for this container
 ---@field getTooltip? fun(self:CarryableContainer):string An optional callback to add an additional tooltip to the container
@@ -42,11 +45,13 @@ local MAX_CAPACITY = 65535
 
 ---@class CarryableContainer.new.params : ItemInstance.new.params
 ---@field containerRef? tes3reference? If provided, the item will be created from the container reference
+---@field ownerRef? tes3reference Inventory containing this item. Defaults to the player.
 
 ---A carrayable container is a misc item that, when activated
 --- or equipped, will open its associated container reference
 ---@class CarryableContainer : ItemInstance
----@field reference tes3reference The reference of the carryable item
+---@field reference tes3reference? The placed item, absent for inventory instances
+---@field ownerRef tes3reference? Inventory containing this item
 ---@field item tes3misc
 ---@field containerConfig CarryableContainer.containerConfig
 ---@field data table
@@ -56,59 +61,56 @@ local CarryableContainer = ItemInstance:new()
 
 ---Register a carryable container
 ---@param data CarryableContainer.containerConfig
-function CarryableContainer.register(data)
+function CarryableContainer.register(data, isCopy)
     assert(data.itemId, "No itemId provided for carryable container")
     data.capacity = data.capacity or MAX_CAPACITY
     logger:debug("Registering new CarryableContainer %s", data.itemId)
     local id = data.itemId:lower()
     --Register
-    if config.registeredContainers[id] then
+    local registry = isCopy and config.registeredCopies or config.registeredContainers
+    if registry[id] then
         logger:warn("CarryableContainer %s already exists, overwriting", id)
     end
-    config.registeredContainers[id] = data
+    registry[id] = data
     CopiedObjects.register{
         id = id,
         onCopied = CarryableContainer.onCopied,
         onLoad = CarryableContainer.onLoad,
+        isCopy = isCopy,
     }
 end
 
----@type CopiedObjects.onCopiedCallback
-function CarryableContainer.onCopied(original, copy)
-    local containerConfig = original and CarryableContainer.getContainerConfig(original)
-    if containerConfig then
-        logger:info("Registering copied carryable container. Original: %s, New: %s",
-            original, copy)
-        ---@type CarryableContainer.containerConfig
-        local newConfig = table.copy(containerConfig)
-        newConfig.itemId = copy.id
-        CarryableContainer.register(newConfig)
-        --Remap the misc copy to the new container
-        local containerId = config.persistent.miscCopyToContainerMapping[original.id:lower()]
-        if containerId then
-
-            local containerObject = tes3.getObject(containerId)
-            if containerObject then
-                containerObject.name = copy.name
-            end
-            local newItemId = copy.id:lower()
-            CarryableContainer.mapItemToContainer(newItemId, containerId)
-        end
-        if containerConfig.onCopyCreated then
-            containerConfig.onCopyCreated(CarryableContainer, {copy = copy, original = original})
-        end
-    end
+local function registerCopy(original, copy)
+    local template = CarryableContainer.getContainerConfig(original)
+    if not template then return end
+    local instance = table.copy(template)
+    instance.itemId = copy.id
+    instance.copyBaseId = template.copyBaseId or template.itemId:lower()
+    CarryableContainer.register(instance, true)
+    return template
 end
 
 function CarryableContainer.onLoad(original, copy)
-    logger:info("Registering copied carryable container. Original: %s, New: %s",
-    original, copy)
-    local containerConfig = CarryableContainer.getContainerConfig(original)
-    if containerConfig then
-        ---@type CarryableContainer.containerConfig
-        local newConfig = table.copy(containerConfig)
-        newConfig.itemId = copy.id
-        CarryableContainer.register(newConfig)
+    local template = registerCopy(original, copy)
+    -- Existing mods such as Joy of Painting use this hook to register meshes
+    -- and interactions. Restore those without replaying the storage transfer.
+    local callback = template and (template.onCopyLoaded or template.onCopyCreated)
+    if callback then
+        callback(CarryableContainer, {copy = copy, original = original, loaded = true})
+    end
+end
+
+function CarryableContainer.onCopied(original, copy)
+    local template = registerCopy(original, copy)
+    if not template then return end
+    if not Storage.newCopy(original.id:lower(), copy.id:lower()) then
+        logger:error("Could not assign storage from %s to %s", original.id, copy.id)
+        return
+    end
+    local ref = Storage.resolve(copy.id:lower())
+    if ref then ref.baseObject.name = copy.name end
+    if template.onCopyCreated then
+        template.onCopyCreated(CarryableContainer, {copy = copy, original = original})
     end
 end
 
@@ -127,10 +129,7 @@ function CarryableContainer.getContainerConfigById(id)
         --if this is a copy of a container, get the base container config
         id = config.persistent.miscCopyToBaseMapping[id]
     end
-    local containerConfig = config.registeredContainers[id]
-    if containerConfig then
-        return containerConfig
-    end
+    return config.registeredContainers[id] or config.registeredCopies[id]
 end
 
 ---@return CarryableContainer|nil
@@ -141,25 +140,39 @@ function CarryableContainer.getCarryableFromReference(reference)
         }
     else
         return CarryableContainer:new{
-            item = reference.baseObject
+            reference = reference
         }
     end
 end
 
+-- Backing containers are deliberately disabled while a pack is carried.
+-- A disabled reference is still usable, but a lock or trap blocks its whole subtree.
+local function canAccessInventory(ref)
+    if ref == tes3.player then return true end
+    if CarryableContainer.isBrokenStorage(ref) then return false end
+    if ref.baseObject.objectType ~= tes3.objectType.container then return true end
+    local lock = ref.lockNode
+    return not (lock and (lock.locked or lock.trap)) and tes3.hasOwnershipAccess{target = ref}
+end
+
 ---@param reference? tes3reference
 ---@return CarryableContainer[]
-function CarryableContainer.getCarryableContainersInInventory(reference)
+function CarryableContainer.getCarryableContainersInInventory(reference, visited)
     local carriedContainers = {}
     reference = reference or tes3.player
+    if not visited and not canAccessInventory(reference) then return carriedContainers end
+    visited = visited or {}
+    visited[reference] = true
     for _, stack in pairs(reference.object.inventory) do
-        local carryable = CarryableContainer:new{ item = stack.object }
+        local carryable = CarryableContainer:new{ item = stack.object, ownerRef = reference }
         if carryable then
-            table.insert(carriedContainers, carryable)
-            --Get containers inside this container
-            if carryable:getContainerRef() then
-                local innerCarryables = CarryableContainer.getCarryableContainersInInventory(carryable:getContainerRef())
-                for _, innerCarryable in pairs(innerCarryables) do
-                    table.insert(carriedContainers, innerCarryable)
+            local ref, reason = carryable:getContainerRef()
+            if not reason and (not ref or not visited[ref] and carryable:canManage(ref)) then
+                table.insert(carriedContainers, carryable)
+                if ref then
+                    for _, inner in ipairs(CarryableContainer.getCarryableContainersInInventory(ref, visited)) do
+                        table.insert(carriedContainers, inner)
+                    end
                 end
             end
         end
@@ -177,30 +190,9 @@ end
 ---@return tes3itemStack[] #The list of items
 ---@deprecated Use getInventory to get the ownerRef of each stack
 function CarryableContainer.getFullInventory(reference, checkedContainers)
-    ---Cache each container we've already checked to prevent infinite recursion
-    checkedContainers = checkedContainers or {}
-    --- all items in inventory and in containers
-    ---@type tes3itemStack[]
     local inventory = {}
-    local containers = {}
-    reference = reference or tes3.player
-    for _, stack in pairs(reference.object.inventory) do
-        table.insert(inventory, stack)
-        local carryable = CarryableContainer:new{ item = stack.object }
-        if carryable then
-            table.insert(containers, carryable)
-        end
-    end
-    for _, carryable in pairs(containers) do
-        local containerRef = carryable:getContainerRef()
-        if containerRef and not checkedContainers[containerRef] then
-            checkedContainers[containerRef] = true
-            ---@diagnostic disable-next-line: deprecated
-            local containerInventory = CarryableContainer.getFullInventory(containerRef, checkedContainers)
-            for _, stack in pairs(containerInventory) do
-                table.insert(inventory, stack)
-            end
-        end
+    for _, result in ipairs(CarryableContainer.getInventory(reference, checkedContainers)) do
+        table.insert(inventory, result.stack)
     end
     return inventory
 end
@@ -209,178 +201,191 @@ end
 ---@field stack tes3itemStack
 ---@field ownerRef tes3reference
 
----Gets the full list of item stacks in the reference's inventory, including items in containers
----Returns a list of stacks along with the ownerRef of each stack
----@param reference? tes3reference Default: tes3.player
----@return CarryableContainer.getInventory.result[] #The list of items
-function CarryableContainer.getInventory(reference, checkedContainers)
-    ---Cache each container we've already checked to prevent infinite recursion
-    checkedContainers = checkedContainers or {}
-    --- all items in inventory and in containers
-    ---@type CarryableContainer.getInventory.result[]
-    local inventory = {}
-    local containers = {}
-    reference = reference or tes3.player
+-- Keep the direct inventory first, then descend into each bag. Mark the
+-- root as well so a pre-existing cycle cannot count it twice.
+local function appendInventory(reference, visited, inventory)
+    if visited[reference] or not canAccessInventory(reference) then return end
+    visited[reference] = true
+    local children = {}
     for _, stack in pairs(reference.object.inventory) do
-        table.insert(inventory, { stack = stack, ownerRef = reference })
-        local carryable = CarryableContainer:new{ item = stack.object }
-        if carryable then
-            table.insert(containers, carryable)
-        end
+        table.insert(inventory, {stack = stack, ownerRef = reference})
+        local bag = CarryableContainer:new{item = stack.object, ownerRef = reference}
+        local child = bag and bag:getContainerRef()
+        if child then table.insert(children, child) end
     end
-    for _, carryable in pairs(containers) do
-        local containerRef = carryable:getContainerRef()
-        if containerRef and not checkedContainers[containerRef] then
-            checkedContainers[containerRef] = true
-            local containerInventory = CarryableContainer.getInventory(containerRef, checkedContainers)
-            for _, stack in pairs(containerInventory) do
-                table.insert(inventory, { stack = stack.stack, ownerRef = containerRef })
-            end
-        end
+    for _, child in ipairs(children) do
+        appendInventory(child, visited, inventory)
     end
+end
+
+---@param reference? tes3reference Default: tes3.player
+---@return CarryableContainer.getInventory.result[]
+function CarryableContainer.getInventory(reference, checkedContainers)
+    local inventory = {}
+    appendInventory(reference or tes3.player, checkedContainers or {}, inventory)
     return inventory
 end
 
----Gets the number of items in the reference's inventory,
---- recursing through any containers
+local function resolveItem(item)
+    if type(item) == "string" then return tes3.getObject(item) end
+    return item
+end
+
+local function matches(stack, item, itemData)
+    if stack.object ~= item then return false end
+    if not itemData then return true end
+    for _, data in pairs(stack.variables or {}) do
+        if data == itemData then return true end
+    end
+    return false
+end
+
 ---@param e CarryableContainer.getItemCount.params
----@return number The number of items in the reference's inventory
+---@return number
 function CarryableContainer.getItemCount(e)
-    e.reference = e.reference or tes3.player
-    ---@type tes3item
-    local item
-    if type(e.item) == "string" then
-        item = tes3.getObject(e.item--[[@as string]])
-    else
-        item = e.item
-    end
-    if not item then
-        --getObject failed
-        return 0
-    end
+    local item = resolveItem(e.item)
+    if not item then return 0 end
     local count = 0
-    for _, result in pairs(CarryableContainer.getInventory(e.reference)) do
-        if result.stack.object == item then
+    for _, result in ipairs(CarryableContainer.getInventory(e.reference)) do
+        if matches(result.stack, item, e.itemData) then
+            if e.itemData then return 1 end
             count = count + result.stack.count
         end
     end
     return count
 end
 
-
----Find and return an item stack in the reference's inventory,
----@param e { item: string|tes3item, itemData?: tes3itemData, reference: tes3reference? }
+---@param e { item: string|tes3item, itemData?: tes3itemData, reference?: tes3reference }
 ---@return tes3itemStack|nil stack, tes3reference|nil ownerRef
 function CarryableContainer.findItemStack(e)
-    e.reference = e.reference or tes3.player
-    ---@type tes3item
-    local item
-    if type(e.item) == "string" then
-        item = tes3.getObject(e.item--[[@as string]])
-    else
-        item = e.item
-    end
-    if not item then
-        --getObject failed
-        return
-    end
-    for _, result in pairs(CarryableContainer.getInventory(e.reference)) do
-        local stack = result.stack
-        local ownerRef = result.ownerRef
-        if stack.object == item then
-            if not e.itemData then
-                return stack, ownerRef
-            end
-            if not stack.variables then return end
-            for _, itemData in pairs(stack.variables) do
-                if itemData == e.itemData then
-                    return stack, ownerRef
-                end
-            end
+    local item = resolveItem(e.item)
+    if not item then return end
+    for _, result in ipairs(CarryableContainer.getInventory(e.reference)) do
+        if matches(result.stack, item, e.itemData) then
+            return result.stack, result.ownerRef
         end
     end
 end
 
+-- Apply child weight and value changes before their parents read them.
+-- A passive refresh must not allocate storage for an unopened copy.
+---@param reference? tes3reference
+function CarryableContainer.refreshInventoryStats(reference)
+    local bags = CarryableContainer.getCarryableContainersInInventory(reference)
+    for i = #bags, 1, -1 do
+        local ref = bags[i]:getContainerRef()
+        if ref then bags[i]:updateStats(ref) end
+    end
+end
 
+local function refreshAfterTransfer(source, destination)
+    local function refreshExternal(ref)
+        if not ref or ref == tes3.player then return end
+        local bag = CarryableContainer:new{containerRef = ref}
+        if bag then bag:updateStats(ref) end
+    end
+    if source ~= tes3.player then CarryableContainer.refreshInventoryStats(source) end
+    refreshExternal(source)
+    refreshExternal(destination)
+    CarryableContainer.refreshInventoryStats()
+    -- MaterialStorage requires this module during initialization.
+    local storage = package.loaded["CraftingFramework.components.MaterialStorage"]
+    if storage then storage.clearNearbyMaterialsCache() end
+end
 
+local function canStore(item, destination)
+    local bag = CarryableContainer:new{item = item}
+    if not bag then return true end
+    local ref, reason = bag:getContainerRef()
+    if reason then return false end
+    if not ref then return true end
+    if ref == destination or not bag:canManage(ref) then return false end
+    for _, nested in ipairs(CarryableContainer.getCarryableContainersInInventory(ref)) do
+        if nested:getContainerRef() == destination then return false end
+    end
+    return true
+end
+
+local function resolveReference(ref)
+    if type(ref) == "string" then return tes3.getReference(ref) end
+    return ref and (ref.reference or ref)
+end
+
+-- Snapshot owners before changing any stacks. A destination inside the
+-- search tree must never become another source for the same operation.
+local function moveItems(e, transfer)
+    local count = math.floor(e.count or 1)
+    local item = resolveItem(e.item)
+    if count <= 0 or not item then return 0 end
+    if e.itemData then count = 1 end
+    local source = resolveReference(transfer and e.from or e.reference)
+    if not transfer and not e.reference then source = tes3.player end
+    if not source then return 0 end
+    local excluded = {}
+    local destination
+    if transfer then
+        destination = resolveReference(e.to)
+        if not destination or not canAccessInventory(destination)
+            or not canStore(item, destination) then return 0 end
+        excluded[destination] = true
+    end
+
+    local owners = {}
+    for _, result in ipairs(CarryableContainer.getInventory(source, excluded)) do
+        if matches(result.stack, item, e.itemData) then table.insert(owners, result.ownerRef) end
+    end
+    local params = table.copy(e)
+    local moved = 0
+    for _, owner in ipairs(owners) do
+        params.count = count - moved
+        if transfer then
+            params.from, params.to = owner, destination
+            moved = moved + tes3.transferItem(params)
+        else
+            params.reference = owner
+            moved = moved + tes3.removeItem(params)
+        end
+        if moved >= count then break end
+    end
+    if moved > 0 then refreshAfterTransfer(source, destination) end
+    return moved
+end
 
 ---@class CarryableContainer.removeItem.params : tes3.removeItem.params
 ---@field reference tes3reference
 
----Removes an item from the reference's inventory,
---- recursing through any containers
 ---@param e CarryableContainer.removeItem.params
----@returns number #The number of items removed
+---@return number
 function CarryableContainer.removeItem(e)
-    ---@type tes3item
-    local item
-    if type(e.item) == "string" then
-        item = tes3.getObject(e.item--[[@as string]])
-    else
-        item = e.item
-    end
-    if not item then
-        --getObject failed
-        return 0
-    end
-
-    local reference = e.reference or tes3.player
-    local count = e.count or 1
-    local removed = tes3.removeItem(e)
-    local remaining = count - removed
-    if remaining > 0 then
-        for _, stack in pairs(reference.object.inventory) do
-            local carryable = CarryableContainer:new{ item = stack.object }
-            if carryable then
-                local containerRef = carryable:getContainerRef()
-                if containerRef then
-                    ---@type CarryableContainer.removeItem.params
-                    local params = table.copy(e)
-                    params.reference = containerRef
-                    params.count = remaining
-                    local removed =  CarryableContainer.removeItem(params)
-                    remaining = remaining - removed
-                    if remaining <= 0 then
-                        break
-                    end
-                end
-            end
-        end
-    end
-    return count - remaining
+    return moveItems(e, false)
 end
 
 ---@param e tes3.transferItem.params
-function CarryableContainer.transferItem(e, skipInventoryUpdate)
-    ---For each inventory, check item count to see if it's in that container, then do tes3.transferItem
-    local count = e.count or 1
-    local transferred = tes3.transferItem(e)
-    local remaining = count - transferred
-    if remaining > 0 then
-        for _, stack in pairs(e.from.object.inventory) do
-            local carryable = CarryableContainer:new{ item = stack.object }
-            if carryable then
-                local containerRef = carryable:getContainerRef()
-                if containerRef then
-                    ---@type tes3.transferItem.params
-                    local params = table.copy(e)
-                    params.from = containerRef
-                    params.count = remaining
-                    local transferred =  CarryableContainer.transferItem(params, true)
-                    remaining = remaining - transferred
-                    if remaining <= 0 then
-                        break
-                    end
-                end
-            end
-        end
-    end
-    return transferred
+---@return number
+function CarryableContainer.transferItem(e)
+    return moveItems(e, true)
 end
 
 ---Checks whether a container reference is a carryable container
 function CarryableContainer.isCarryableContainer(containerRef)
-    return config.persistent.containerToMiscCopyMapping[containerRef.baseObject.id:lower()] ~= nil
+    return Container.getMiscIdfromReference(containerRef) ~= nil
+end
+
+-- Nearby searches may include arbitrary world containers. Do not let them
+-- bypass the ownership check used when traversing a carried bag.
+function CarryableContainer.isBrokenStorage(ref)
+    if ref.deleted then return true end
+    if ref == tes3.player or ref.baseObject.objectType ~= tes3.objectType.container then return false end
+    local id = ref.baseObject.id:lower()
+    if config.persistent.containerToMiscCopyMapping[id] then
+        return not CarryableContainer.isCarryableContainer(ref)
+    end
+    if ref.baseObject.sourceMod then return false end
+    if ref.data.carryableContainer then return true end
+    for _, target in pairs(config.persistent.miscCopyToContainerMapping) do
+        if target == id then return true end
+    end
+    return false
 end
 
 ---Get the carryable container instance from an item
@@ -395,45 +400,39 @@ end
 ---@param e CarryableContainer.new.params
 ---@return CarryableContainer|nil
 function CarryableContainer:new(e)
-    --if passed a container reference, get the misc ref for it
+    local item, itemData, reference = e.item, e.itemData, e.reference
     if e.containerRef then
         local miscId = Container.getMiscIdfromReference(e.containerRef)
-        if miscId then
-            logger:trace("Craryable misc from container ref")
-            local item = tes3.getObject(miscId)
-            if item then
-                e.item = item --[[@as tes3misc]]
-                e.itemData = nil
-                e.reference = nil
-            end
-        else
-            return nil
+        if not miscId then return nil end
+        item = tes3.getObject(miscId)
+        if not item then return nil end
+        -- Only a linked, unique copy can identify a placed bag by object ID.
+        -- An inventory tile must never resolve a different instance in the world.
+        itemData, reference = nil, nil
+        if config.getCopyBase(miscId:lower()) then
+            local placed = tes3.getReference(miscId)
+            if placed and not placed.deleted then reference = placed end
         end
     end
-    assert(e.item or e.reference, "No item or reference provided to create a carryable container")
+    assert(item or reference, "No item or reference provided to create a carryable container")
 
-    local containerConfig = CarryableContainer.getContainerConfig(e.item or e.reference.object)
+    local containerConfig = CarryableContainer.getContainerConfig(item or reference.baseObject)
     if not containerConfig then
         return nil
     end
 
     local carryableMisc = ItemInstance:new{
-        item = e.item,
-        itemData = e.itemData,
-        reference = e.reference,
+        item = item,
+        itemData = itemData,
+        reference = reference,
         dataKey = "carryableMisc",
         logger = logger,
     }
+    self.__index = self
     setmetatable(carryableMisc, self)
     ---@cast carryableMisc CarryableContainer
     carryableMisc.containerConfig = containerConfig
-    self.__index = function(t, k)
-        --use tes3.getReference(self.item.id) to get the container ref
-        if k == "reference" then
-            return tes3.getReference(t.item.id)
-        end
-        return CarryableContainer[k]
-    end
+    if not reference then carryableMisc.ownerRef = e.ownerRef or tes3.player end
 
     if containerConfig.filter then
         carryableMisc.filter = config.registeredItemFilters[containerConfig.filter]
@@ -459,6 +458,15 @@ function CarryableContainer:getContainerId()
     return config.persistent.miscCopyToContainerMapping[self.item.id:lower()]
 end
 
+-- The visible item and its backing container can have different owners.
+-- Vanilla remains responsible for ordinary interactions with owned contents.
+function CarryableContainer:canManage(ref)
+    if self.reference and (self.reference.deleted or not tes3.hasOwnershipAccess{target = self.reference}) then
+        return false
+    end
+    return ref ~= nil and canAccessInventory(ref)
+end
+
 function CarryableContainer:openFromInventory()
     local barterMenu = tes3ui.findMenu("MenuBarter")
     local inBarterMenu = barterMenu and barterMenu.visible
@@ -474,32 +482,25 @@ function CarryableContainer:openFromInventory()
         return
     end
 
-    self:replaceInInventory()
-    logger:debug("Opening container from inventory %s", (self:getContainerId() or tes3.player))
+    if not self:replaceInInventory() then return end
     local containerRef = self:getCreateContainerRef()
+    if not self:canManage(containerRef) then return end
 
-    local oldBlock = self.containerConfig.blockWorldActivate
-    self.containerConfig.blockWorldActivate = false
-    tes3.player:activate(containerRef)
+    Container.open(containerRef)
+    local playerData = tes3.player.data
     timer.delayOneFrame(function()
-        logger:debug("openFromInventory - Restoring block world activate")
-        self.containerConfig.blockWorldActivate = oldBlock
-        self:updateStats()
+        if tes3.player and tes3.player.data == playerData then self:updateStats() end
     end)
+    return true
 end
 
 function CarryableContainer:openFromWorld()
-    self:replaceInWorld()
-    logger:debug("Opening container from world %s", self:getContainerId())
+    if not self:replaceInWorld() then return end
     local containerRef = self:getCreateContainerRef()
+    if not self:canManage(containerRef) then return end
 
-    local oldBlock = self.containerConfig.blockWorldActivate
-    self.containerConfig.blockWorldActivate = false
-    tes3.player:activate(containerRef)
-    timer.delayOneFrame(function()
-        logger:debug("openFromWorld - Restoring block world activate")
-        self.containerConfig.blockWorldActivate = oldBlock
-    end)
+    Container.open(containerRef)
+    return true
 end
 
 ---Open the container
@@ -537,18 +538,21 @@ end
 function CarryableContainer:calculateWeight(e)
     e = e or { includeWeightModifier = false}
     e.includeWeightModifier = e.includeWeightModifier or false
-    local container = self:getCreateContainerRef()
+    local container = self:getContainerRef()
+    if not container then return 0 end
     local weightModifier = e.includeWeightModifier and self:getWeightModifier() or 1.0
     return container.object.inventory:calculateWeight()
         * weightModifier
 end
 
-function CarryableContainer:updateStats()
+---@param containerRef? tes3reference Already resolved storage for a passive inventory refresh
+function CarryableContainer:updateStats(containerRef)
     if not self:isCopy() then
         logger:warn("not a copy, skipping updateStats to prevend modifying base object")
         return
     end
-    local containerRef = self:getCreateContainerRef()
+    containerRef = containerRef or self:getCreateContainerRef()
+    if not containerRef then return end
     logger:debug("Updating weight of %s", self.item.id)
     local weightModifier = self:getWeightModifier() or 1.0
     logger:debug(" - Weight modifier is %s", weightModifier)
@@ -582,21 +586,27 @@ function CarryableContainer:updateStats()
 end
 
 function CarryableContainer:isCopy()
-    return config.persistent.miscCopyToBaseMapping[self.item.id:lower()] ~= nil
+    return config.getCopyBase(self.item.id:lower()) ~= nil
 end
 
 ---@return tes3misc
 function CarryableContainer:createCopy()
     logger:debug("Creating copy of %s", self.item.id)
     local copy = self.item:createCopy{}
-    logger:trace("Created copy %s", copy.id)
-    config.persistent.miscCopyToBaseMapping[copy.id:lower()] = self.item.id:lower()
+    if not copy then return end
+    local id = copy.id:lower()
+    -- MWSE normally fires objectCreated synchronously.
+    if not config.persistent.miscCopyToBaseMapping[id] then
+        CopiedObjects.persistCopy(self.item.id, id)
+        CarryableContainer.onCopied(self.item, copy)
+    end
+    if not config.persistent.pendingStorage[id] then return end
     event.trigger("CraftingFramework:CarryableContainer_CopyCreated", {copy = copy, original = self.item})
     return copy
 end
 
 function CarryableContainer:getBaseId()
-    return config.persistent.miscCopyToBaseMapping[self.item.id:lower()]
+    return config.getCopyBase(self.item.id:lower())
         or self.item.id
 end
 
@@ -635,57 +645,54 @@ function CarryableContainer:getWeightModifier()
     end
 end
 
+---@return CarryableContainer?
 function CarryableContainer:replaceInWorld()
-    logger:assert(self.reference ~= nil, "Trying to replace in world for item %s", self.item.id)
+    local original = self.reference
+    if not original or original.deleted or not tes3.hasOwnershipAccess{target = original} then return end
+    if not self:ensureAccessible() then return end
     logger:debug("Replacing container in world %s", self.item.id)
 
+    local newMisc
+    if not self:isCopy() then
+        local copy = self:createCopy()
+        if not copy then return end
+        newMisc = tes3.createReference{
+            object = copy,
+            position = original.position,
+            orientation = original.orientation,
+            cell = original.cell,
+            scale = self.containerConfig.scale or original.scale
+        }
+        if not newMisc then return end
+    end
+
     local refStack = RefStack:new{
-        reference = self.reference,
+        reference = original,
         logger = util.createLogger("CarryableContainer.RefStack")
     }
-    if refStack then
-        logger:debug("Returning excess items")
-        refStack:returnExcess()
-    end
-
-    if not self:isCopy() then
-        --Creating new misc copy
-        local copy = self:createCopy()
-        local newMisc = tes3.createReference{
-            object = copy,
-            position = self.reference.position,
-            orientation = self.reference.orientation,
-            cell = self.reference.cell,
-            scale = self.containerConfig.scale or 1.0
-        }
-        logger:debug("Created new misc %s", newMisc.object.id)
-        --copy data
-        for k, v in pairs(self.data) do
-            newMisc.data.carryableMisc[k] = v
+    if refStack then refStack:returnExcess() end
+    if newMisc then
+        -- MWSE detaches itemData without deleting it. Move the whole instance,
+        -- including condition, ownership and persistent data from other mods.
+        local data = original.itemData
+        if data then
+            original.itemData = nil
+            newMisc.itemData = data
         end
-        --remove old reference
-        self.reference:delete()
-        --update self with new reference
-        self.item = newMisc.object --[[@as tes3misc]]
+        original:delete()
+        self.item = newMisc.baseObject --[[@as tes3misc]]
+        self.id = self.item.id:lower()
         self.reference = newMisc
         self.dataHolder = newMisc
-    else
-        logger:debug("Item %s is already a copy", self.item.id)
-
     end
 
+    local safeRef = tes3.makeSafeObjectHandle(self.reference)
     if self.containerConfig.hasCollision then
         logger:debug("Large item, moving container to misc position")
-        --place container where misc ref is
-        self:setSafeInstance()
         timer.frame.delayOneFrame(function()
-            self = self:getSafeInstance() --[[@as CarryableContainer]]
-            if not self then
-                logger:error("Could not get safe instance for %s", self.item.id)
-                return
-            end
-
+            if not safeRef:valid() or safeRef:getObject() ~= self.reference then return end
             local containerRef = self:getCreateContainerRef()
+            if not containerRef then return end
 
             logger:debug("Moving containerRef %s to position %.f, %.f, %.f",
                 containerRef.object.id,
@@ -716,13 +723,8 @@ function CarryableContainer:replaceInWorld()
         end)
     else
         self.reference.scale = self.containerConfig.scale or self.reference.scale
-        self:setSafeInstance()
         timer.frame.delayOneFrame(function()
-            self = self:getSafeInstance() --[[@as CarryableContainer]]
-            if not self then
-                logger:error("Could not get safe instance for %s", self.item.id)
-                return
-            end
+            if not safeRef:valid() or safeRef:getObject() ~= self.reference then return end
             --move container to misc position
             local containerRef = self:getCreateContainerRef()
             if containerRef then
@@ -742,62 +744,68 @@ function CarryableContainer:replaceInWorld()
     return self
 end
 
-function CarryableContainer:replaceInInventory()
-    logger:debug("replaceInInventory")
-    if self:isCopy() then
-        logger:debug("This is a copy, not replacing")
-        return self
-    end
-    if self.reference then
-        logger:error("Trying to replace in inventory for reference %s", self.reference.id)
-        return
-    end
-    logger:debug("Replacing container in inventory %s", self.item.id)
-    local reference = tes3.player
-    --get contents Menu
-    local contentsMenu = tes3ui.findMenu(tes3ui.registerID("MenuContents"))
-    if contentsMenu and contentsMenu.visible then
-        local contentsMenuOwnerRef = contentsMenu:getPropertyObject("MenuContents_ObjectRefr")
-        local containerInContents = contentsMenuOwnerRef
-            and contentsMenuOwnerRef.object.inventory:contains(self.item)
-        if containerInContents then
-            reference = contentsMenuOwnerRef
-        end
-    end
-    logger:debug("replacing container %s in inventory of %s", self:getName(), reference.id)
+---@param ownerRef? tes3reference
+---@return CarryableContainer?
+function CarryableContainer:replaceInInventory(ownerRef)
+    if self.reference then return end
+    local reference = ownerRef or self.ownerRef or tes3.player
+    if reference.deleted then return end
+    if reference ~= tes3.player and not tes3.hasOwnershipAccess{target = reference} then return end
+    if not self:ensureAccessible() then return end
+    local itemData = self.dataHolder --[[@as tes3itemData?]]
+    local stack = reference.object.inventory:findItemStack(self.item, itemData)
+    if not stack then return end
+    self.ownerRef = reference
+    if self:isCopy() then return self end
+
+    -- A stale plain tile must not consume a different, data-bearing instance.
+    if not itemData and stack.variables and #stack.variables >= stack.count then return end
 
     local copy = self:createCopy()
-    local itemData
-    if not self.reference then
-        itemData = self.dataHolder --[[@as tes3itemData]]
-    end
-    -- local isEquipped = tes3.player.object:hasItemEquipped(self.item)
-    tes3.removeItem{
+    if not copy then return end
+    local owner = itemData and itemData.owner
+    local requirement = owner and itemData.requirement
+    local removed = tes3.removeItem{
         reference = reference,
         item = self.item,
         itemData = itemData,
         playSound = false,
     }
-    tes3.addItem{
-        reference = reference,
-        item = copy,
-        itemData = itemData,
-        playSound = false,
-    }
-    -- if isEquipped then
-    --     reference.mobile:equip{ item = copy }
-    -- end
-    --update self with new item
+    if removed ~= 1 then return end
+    local function add(item)
+        local count, _, data = tes3.addItem{
+            reference = reference, item = item, itemData = itemData, playSound = false,
+        }
+        -- Replacing an item in place must not clear ownership. MWSE may have
+        -- discarded otherwise stackable data, so only use its returned handle.
+        if count == 1 and owner then
+            data = data or tes3.addItemData{to = reference, item = item}
+            if data then
+                data.owner = owner
+                data.requirement = requirement
+            end
+        end
+        return count, data
+    end
+    local added, newData = add(copy)
+    if added ~= 1 then
+        local restored, originalData = add(self.item)
+        self.dataHolder = originalData
+        if restored ~= 1 then logger:error("Failed to restore %s after a failed replacement", self.item.id) end
+        return
+    end
     self.item = copy --[[@as tes3misc]]
-    self.dataHolder = itemData
+    self.id = copy.id:lower()
+    self.dataHolder = newData
+    return self
 end
 
+---@return CarryableContainer?
 function CarryableContainer:replace()
     if self.reference then
-        self:replaceInWorld()
-    else
-        self:replaceInInventory()
+        return self:replaceInWorld()
     end
+    return self:replaceInInventory()
 end
 
 ---Returns what the capacity of the container should be, based on containerConfig and current MCM setting
@@ -807,31 +815,35 @@ function CarryableContainer:calculateCapacity()
     return capacity
 end
 
---Get the associated container reference, if it exists
+CarryableContainer.audit = Recovery.audit
+CarryableContainer.repair = Recovery.repair
+CarryableContainer.openOrphan = Recovery.openOrphan
+
+-- Passive callers must never allocate storage or scan the world.
 function CarryableContainer:getContainerRef()
-    local containerId = self:getContainerId()
-    if containerId then
-        local containerRef = tes3.getReference(containerId)
-        logger:assert(containerRef ~= nil, "Has container id %s, but no reference exists", containerId)
-        return containerRef
-    end
+    return Storage.resolve(self.item.id:lower())
 end
 
---Get the associated container reference, and create one if it doesn't exist already
----@return tes3reference
+function CarryableContainer:ensureAccessible()
+    return Recovery.ensure(self.item.id:lower())
+end
+
+---@return tes3reference?
 function CarryableContainer:getCreateContainerRef()
-    local containerRef = self:getContainerRef()
+    local ok, containerRef = self:ensureAccessible()
+    if not ok then return end
     if not containerRef then
-        if not self:isCopy() then
-            logger:error("Trying to create container reference for non-copy %s/n%s", self.item.id, debug.traceback())
+        if not self:isCopy() or not config.persistent.pendingStorage[self.item.id:lower()] then
+            logger:error("Cannot create storage for %s", self.item.id)
+            return
         end
         local containerObject = tes3.createObject{
             objectType = tes3.objectType.container,
             name = self.item.name,
             capacity = self:calculateCapacity(),
-            mesh = self.containerConfig.hasCollision
-                and self.item.mesh or self.item.mesh,
+            mesh = self.item.mesh,
         }
+        if not containerObject then return end
         containerObject.modified = true
 
         logger:debug("Created container object %s for %s", containerObject.id, self.item.id)
@@ -848,10 +860,12 @@ function CarryableContainer:getCreateContainerRef()
             scale = self.containerConfig.scale or 1.0
         }
 
+        if not containerRef then return end
         Container.hide(containerRef)
-
-        --Map the container to the misc item
-        CarryableContainer.mapItemToContainer(self.item.id, containerObject.id)
+        if not Storage.bind(self.item.id, containerObject.id, nil, containerRef) then
+            Storage.warn(self.item.id, "new storage could not be linked")
+            return
+        end
 
         logger:debug("Created container reference %s for %s", containerRef.id, self.item.id)
     end
@@ -859,26 +873,9 @@ function CarryableContainer:getCreateContainerRef()
     return containerRef
 end
 
-function CarryableContainer.mapItemToContainer(itemId, containerId)
-    logger:debug("Mapping container %s to misc %s", containerId, itemId)
-
-    itemId = itemId:lower()
-    containerId = containerId:lower()
-
-    --Remove existing mappings
-    local previousMiscId = config.persistent.containerToMiscCopyMapping[containerId]
-    if previousMiscId then
-        config.persistent.miscCopyToContainerMapping[previousMiscId] = nil
-    end
-    local previousContainerId = config.persistent.miscCopyToContainerMapping[itemId]
-    if previousContainerId then
-        config.persistent.containerToMiscCopyMapping[previousContainerId] = nil
-    end
-
-    config.persistent.miscCopyToContainerMapping[itemId] = containerId
-    config.persistent.containerToMiscCopyMapping[containerId] = itemId
+function CarryableContainer.mapItemToContainer(itemId, containerId, previousOwner)
+    return Storage.bind(itemId, containerId, previousOwner)
 end
-
 
 ---@class CarryableContainer.pickup.params
 ---@field doPlaySound? boolean `default: false` Whether to play the sound when picking up the item
@@ -893,30 +890,29 @@ function CarryableContainer:pickup(e)
         return
     end
 
-    local function stealActivateEvent(e2)
-        event.unregister("activate", stealActivateEvent)
-        e2.claim = true
-    end
-
-    local function blockSound()
-        event.unregister("addSound", blockSound)
-        return false
-    end
-
     local safeRef = tes3.makeSafeObjectHandle(self.reference)
     timer.frame.delayOneFrame(function()
-        if safeRef and safeRef:valid() then
-            event.register("activate", stealActivateEvent, { priority = 1000000})
-            if not e.doPlaySound then
-                event.register("addSound", blockSound, { priority = 1000000})
-            end
-            local ref = safeRef:getObject()
-            logger:debug("- Activating %s", ref.id)
-            tes3.player:activate(ref)
-            local containerRef = self:getContainerRef()
-            if containerRef then
-                Container.hide(containerRef)
-            end
+        if not safeRef or not safeRef:valid() then return end
+        local ref = safeRef:getObject()
+        if ref.deleted or not tes3.hasOwnershipAccess{target = ref} then return end
+        if not self:ensureAccessible() then return end
+        local containerRef, reason = self:getContainerRef()
+        if reason or (containerRef and not tes3.hasOwnershipAccess{target = containerRef}) then return end
+        local function claimPickup(activation)
+            if activation.target == ref and activation.activator == tes3.player then activation.claim = true end
+        end
+        local function blockSound() return false end
+        event.register("activate", claimPickup, { priority = 1000000 })
+        if not e.doPlaySound then event.register("addSound", blockSound, { priority = 1000000 }) end
+        local ok, err = pcall(function() tes3.player:activate(ref) end)
+        event.unregister("activate", claimPickup)
+        if not e.doPlaySound then event.unregister("addSound", blockSound) end
+        if not ok then
+            logger:error("Could not pick up %s: %s", self.item.id, err)
+            return
+        end
+        if containerRef and tes3.player.object.inventory:contains(self.item) then
+            Container.hide(containerRef)
         end
     end)
 end
@@ -935,11 +931,11 @@ function CarryableContainer:checkAndRemoveFromSelf()
                 logger:debug("Self.id: %s", self.item.id)
 
                 --Check if adding container to itself
-                local isItself = stack.object.id:lower() == self.item.id
+                local isItself = stack.object == self.item
                 if isItself then
                     logger:debug("Removing %s from %s", self.item.id, containerRef.id)
-                    self.transferItem{
-                        from = containerRef,
+                    tes3.transferItem{
+                        from = result.ownerRef,
                         to = tes3.player,
                         item = stack.object,
                         count = stack.count,
@@ -958,7 +954,8 @@ end
 --- Also checks and removes any items that are containers inside themselves
 function CarryableContainer:checkAndBlockTransfer()
     --Check container inventory for item with this container as its containerID on itemData and remove
-    local containerRef = self:getCreateContainerRef()
+    local containerRef = self:getContainerRef()
+    if not self:canManage(containerRef) then return end
     logger:debug("Checking if misc item %s was placed in its own container %s",
         self.item.id, containerRef.id)
 
@@ -969,14 +966,14 @@ function CarryableContainer:checkAndBlockTransfer()
     local itemsToRemove = {}
     local invalidMessage
 
-    ---@param stack tes3itemStack
+    local children = {}
     for _, stack in pairs(containerRef.object.inventory) do
         local item = stack.object --[[@as tes3item]]
         local innerCarryable = CarryableContainer:new{ item = item }
-        if innerCarryable then
-            logger:debug("Checking inner carryable %s", item.id)
-            innerCarryable:checkAndRemoveFromSelf()
-        end
+        if innerCarryable then table.insert(children, innerCarryable) end
+    end
+    for _, child in ipairs(children) do
+        child:checkAndRemoveFromSelf()
     end
 
     ---@param stack tes3itemStack
@@ -1038,12 +1035,14 @@ function CarryableContainer:checkAndBlockTransfer()
         end
         tes3.messageBox(invalidMessage or ItemFilter.defaultInvalidMessage)
     end
+    refreshAfterTransfer(containerRef, tes3.player)
 end
 
 
 ---Opens the Rename menu for a container
 ---@param e? { menuModeStaysOpen: boolean?, callback: fun() }
 function CarryableContainer:openRenameMenu(e)
+    if not self:canManage(self:getContainerRef()) then return end
     e = e or {}
 
     logger:debug("Opening rename menu")
@@ -1086,8 +1085,10 @@ function CarryableContainer:openRenameMenu(e)
             end
             logger:debug("Renaming to %s", t.name)
             --Rename both the misc item and the container
+            local ref = self:getCreateContainerRef()
+            if not self:canManage(ref) then return end
             self.item.name = t.name
-            self:getCreateContainerRef().baseObject.name = t.name
+            ref.baseObject.name = t.name
             tes3.messageBox("Renamed to %s", t.name)
             menu:destroy()
             tes3ui.leaveMenuMode()
@@ -1098,142 +1099,88 @@ function CarryableContainer:openRenameMenu(e)
     tes3ui.enterMenuMode("CarryableContainers_RenameMenu")
 end
 
----Transfer all filtered items from player inventory to the container
----Get all the filtered items, calculate the weight, then check if there is enough space
----If not enough space, cancel the transfer with a message saying why
----Otherwise, use transferItem on everything
----
---- TODO: Check if weight modifier should be removed here
----@param filter? CarryableContainers.ItemFilter The filter to use for transferring items. If nil, uses the filter set on the container
+-- Snapshot stacks before transferring. MWSE may delete a stack as soon as
+-- the last instance leaves, and a full bag can accept fewer than requested.
+local function transferBatch(containerRef, items, taking)
+    local from = taking and containerRef or tes3.player
+    local to = taking and tes3.player or containerRef
+    local moved, requested = 0, 0
+    for _, entry in ipairs(items) do
+        local count = entry.count or 1
+        if count > 0 and entry.item then
+            requested = requested + count
+            moved = moved + tes3.transferItem{
+                from = from, to = to, item = entry.item, itemData = entry.itemData,
+                count = count, playSound = false, updateGUI = false, limitCapacity = not taking,
+            }
+        end
+    end
+    if moved > 0 then
+        refreshAfterTransfer(from, to)
+        tes3.playSound{sound = "Item Misc Up"}
+        tes3.updateInventoryGUI{reference = tes3.player}
+        tes3.updateInventoryGUI{reference = containerRef}
+    end
+    if moved == 0 then
+        tes3.messageBox(requested == 0 and "Nothing to transfer." or "Could not transfer the selected items.")
+    elseif moved < requested then
+        tes3.messageBox("Transferred %d of %d items.", moved, requested)
+    end
+    return moved
+end
+
+-- Capacity uses raw weight. A bag's weight modifier only affects the
+-- encumbrance of whoever carries it.
+---@param filter? CarryableContainers.ItemFilter
 function CarryableContainer:transferFiltered(filter)
-
-    local containerRef = self:getCreateContainerRef()
-    if not containerRef then
-        logger:error("Failed to get container ref")
-        return
+    local configuredFilter = self:getFilter()
+    filter = filter or configuredFilter
+    if not filter then return 0 end
+    local ref = self:getCreateContainerRef()
+    if not self:canManage(ref) then return 0 end
+    local items, totalWeight = {}, 0
+    local actor = tes3.player.object
+    local function include(item, data, count)
+        if not filter:isValid(item, data) or not canStore(item, ref) then return end
+        if configuredFilter and configuredFilter ~= filter and not self.containerConfig.allowUnfiltered
+            and not configuredFilter:isValid(item, data) then return end
+        totalWeight = totalWeight + item.weight * count
+        table.insert(items, {item=item, itemData=data, count=count})
     end
-    if not filter then
-        filter = self:getFilter()
-    end
-    if not filter then
-        logger:debug("No filter, skipping transfer")
-        return
-    end
-
-    local itemsToTransfer = {}
-    local totalWeight = 0
-    local playerInventory = tes3.player.object.inventory
-    local weightModifier = self:getWeightModifier() or 1.0
-    for _, stack in pairs(playerInventory) do
-        local item = stack.object --[[@as tes3item]]
-        local count = stack.count
-        local numVariables = stack.variables and #stack.variables or 0
-
+    for _, stack in pairs(actor.inventory) do
+        local item = stack.object
         if item ~= self.item then
-
-            if numVariables > 0 then
-                ---@param itemData tes3itemData
-                for _, itemData in ipairs(stack.variables) do
-                    --check filtered
-                    if filter:isValid(item, itemData) then
-                        ---@cast item tes3item|tes3weapon|tes3armor|tes3clothing
-                        local isEquipped =  tes3.getEquippedItem{
-                            type = item.type,
-                            actor = tes3.player,
-                            objectType = item.objectType,
-                            slot = item.slot
-                        }
-                        if not isEquipped then
-                            totalWeight = totalWeight + (stack.object.weight * weightModifier)
-                            table.insert(itemsToTransfer, {
-                                item = item,
-                                itemData = itemData,
-                                count = 1,
-                            })
-                        end
-                    end
+            local equippedWithData = false
+            local plain = stack.count
+            for _, data in ipairs(stack.variables or {}) do
+                plain = plain - 1
+                if actor:hasItemEquipped(item, data) then
+                    equippedWithData = true
+                else
+                    include(item, data, 1)
                 end
             end
-            ---If there are any without item data, check those too
-            if count > numVariables then
-                if filter:isValid(item) then
-                    local remainingCount = count - numVariables
-                    totalWeight = totalWeight + (stack.object.weight * weightModifier * remainingCount)
-                    table.insert(itemsToTransfer, {
-                        item = item,
-                        count = remainingCount,
-                    })
-                end
+            -- Readied ammunition and thrown weapons have no itemData.
+            if plain > 0 and (equippedWithData or not actor:hasItemEquipped(item)) then
+                include(item, nil, plain)
             end
         end
     end
-    --Only need to check weight if retrieving from world, otherwise it evens out anyway
-    local maxCapacity = containerRef.object.capacity
-    local currentWeight = containerRef.object.inventory:calculateWeight()
-    local remainingCapacity = maxCapacity - currentWeight
-    logger:debug("Current capacity: %d", currentWeight)
-    logger:debug("Remaining capacity: %d", remainingCapacity)
-    logger:debug("Total weight: %d", totalWeight)
-    if remainingCapacity < totalWeight then
+    if totalWeight > ref.object.capacity - ref.object.inventory:calculateWeight() then
         tes3.messageBox("Not enough space in container")
-        return
+        return 0
     end
-    logger:debug("Transferring %d items filtered by '%s' to %s",
-        #itemsToTransfer, filter.name or "custom", containerRef.id)
-    --Transfer the items
-    local hasItemsToTransfer = false
-    for _, itemToTransfer in ipairs(itemsToTransfer) do
-        hasItemsToTransfer = true
-        tes3.transferItem{
-            from = tes3.player,
-            to = containerRef,
-            item = itemToTransfer.item, ---@diagnostic disable-line assign-type-mismatch
-            itemData = itemToTransfer.itemData,
-            count = itemToTransfer.count,
-            playSound = false,
-            updateGUI = false,
-        }
-    end
-    if hasItemsToTransfer then
-        tes3.playSound{ sound = "Item Misc Up" }
-        tes3.updateInventoryGUI({ reference = tes3.player })
-        tes3.updateInventoryGUI({ reference = containerRef })
-    else
-        tes3.messageBox("Nothing to transfer.")
-    end
+    return transferBatch(ref, items, false)
 end
 
--- Transfer all items in the container to the player
 function CarryableContainer:takeAll()
-    local containerRef = self:getCreateContainerRef()
-    if not containerRef then
-        logger:error("Failed to get container ref")
-        return
+    local ref = self:getCreateContainerRef()
+    if not self:canManage(ref) then return 0 end
+    local items = {}
+    for _, stack in pairs(ref.object.inventory) do
+        table.insert(items, {item = stack.object, count = stack.count})
     end
-    local containerInventory = containerRef.object.inventory
-    logger:debug("Taking all items from %s", containerRef.id)
-    local hasItemsToTransfer = false
-    for _, stack in pairs(containerInventory) do
-        hasItemsToTransfer = true
-        local item = stack.object --[[@as tes3item]]
-        ---If there are any without item data, check those too
-        tes3.transferItem{
-            from = containerRef,
-            to = tes3.player,
-            item = item, ---@diagnostic disable-line assign-type-mismatch
-            count = stack.count,
-            playSound = false,
-            updateGUI = false,
-            limitCapacity = false
-        }
-    end
-    if hasItemsToTransfer then
-        tes3.playSound{ sound = "Item Misc Up" }
-        tes3.updateInventoryGUI({ reference = tes3.player })
-        tes3.updateInventoryGUI({ reference = containerRef })
-    else
-        tes3.messageBox("Nothing to transfer.")
-    end
+    return transferBatch(ref, items, true)
 end
 
 ---Transfer a specific list of items from the player to the container
@@ -1252,8 +1199,7 @@ function CarryableContainer:transferPlayerToContainer(e)
             return false
         end
     }
-    self:transferFiltered(filter)
-    self:updateStats()
+    return self:transferFiltered(filter)
 end
 
 ---@class (exact) CarryableContainer.transferPlayerToContainerWithDetails.items
@@ -1264,50 +1210,25 @@ end
 ---Transfer a specific list of items with counts and itemData from the player to the container
 ---@param e { items: CarryableContainer.transferPlayerToContainerWithDetails.items[] }
 function CarryableContainer:transferPlayerToContainerWithDetails(e)
-
-
-    local containerRef = self:getCreateContainerRef()
-    if not containerRef then
-        logger:error("Failed to get container ref")
-        return
-    end
-
-    local itemsToTransfer = {}
-    for _, itemDetail in ipairs(e.items) do
-        if itemDetail.item then
-            table.insert(itemsToTransfer, {
-                item = itemDetail.item,
-                count = itemDetail.count,
-                itemData = itemDetail.itemData,
-            })
-        else
-            logger:warn("Item with ID %s not found", itemDetail.item.id)
+    local ref = self:getCreateContainerRef()
+    if not self:canManage(ref) then return 0 end
+    local filter = not self.containerConfig.allowUnfiltered and self:getFilter()
+    local items = {}
+    for _, entry in ipairs(e.items) do
+        local item, data = entry.item, entry.itemData
+        if item and item ~= self.item and canStore(item, ref)
+            and (not filter or filter:isValid(item, data)) then
+            local stack = tes3.player.object.inventory:findItemStack(item, data)
+            if stack then
+                -- A delayed drop of a plain stack must never take a marked
+                -- instance that was not on the original cursor tile.
+                local available = data and 1 or stack.count - (stack.variables and #stack.variables or 0)
+                local count = math.min(available, math.floor(entry.count or 1))
+                if count > 0 then table.insert(items, {item=item, itemData=data, count=count}) end
+            end
         end
     end
-
-    local hasItemsToTransfer = false
-    for _, itemToTransfer in ipairs(itemsToTransfer) do
-        hasItemsToTransfer = true
-        tes3.transferItem{
-            from = tes3.player,
-            to = containerRef,
-            item = itemToTransfer.item,
-            itemData = itemToTransfer.itemData,
-            count = itemToTransfer.count,
-            playSound = false,
-            updateGUI = false,
-        }
-    end
-
-    if hasItemsToTransfer then
-        tes3.playSound{ sound = "Item Misc Up" }
-        tes3.updateInventoryGUI({ reference = tes3.player })
-        tes3.updateInventoryGUI({ reference = containerRef })
-    else
-        tes3.messageBox("Nothing to transfer.")
-    end
-
-    self:updateStats()
+    return transferBatch(ref, items, false)
 end
 
 return CarryableContainer

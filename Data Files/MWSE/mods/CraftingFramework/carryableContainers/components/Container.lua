@@ -1,4 +1,5 @@
 local config = require("CraftingFramework.carryableContainers.config")
+local Storage = require("CraftingFramework.carryableContainers.storage")
 local util = require("CraftingFramework.util.Util")
 local logger = util.createLogger("Container")
 local Positioner = require("CraftingFramework.components.Positioner")
@@ -6,6 +7,21 @@ local mwseCommon = require("mwse.common")
 
 ---@class CarryableContainers.Container
 local Container = {}
+
+-- Temporarily permit only this activation. Never mutate the shared
+-- container configuration or leave a bypass active across a reload.
+local opening
+function Container.open(ref)
+    local previous = opening
+    opening = ref
+    local ok, err = pcall(function() tes3.player:activate(ref) end)
+    opening = previous
+    if not ok then error(err) end
+end
+
+function Container.isOpening(ref)
+    return opening == ref
+end
 
 ---@param e tes3.positionCell.params
 function Container.positionCell(e)
@@ -34,7 +50,7 @@ function Container.getMiscIdfromReference(containerRef)
         return nil
     end
     local miscId = config.persistent.containerToMiscCopyMapping[containerRef.baseObject.id:lower()]
-    if not miscId then
+    if not miscId or Storage.resolve(miscId) ~= containerRef then
         logger:trace("No misc id")
         return nil
     end
@@ -137,7 +153,8 @@ local function addRenameButton(parent, carryable)
             callback = function()
                 logger:debug("Reopening container after rename")
                 timer.delayOneFrame(function()
-                    tes3.player:activate(carryable:getCreateContainerRef())
+                    local ref = carryable:getContainerRef()
+                    if carryable:canManage(ref) then Container.open(ref) end
                 end)
             end
         }
@@ -165,8 +182,7 @@ local function addPickupButton(parent, carryable, menu)
         tes3ui.leaveMenuMode()
         carryable:setSafeInstance()
         timer.delayOneFrame(function()
-            carryable:getSafeInstance()
-            carryable:pickup{ doPlaySound = true}
+            if carryable:getSafeInstance() then carryable:pickup{ doPlaySound = true} end
         end)
     end)
     return pickupButton
@@ -237,12 +253,6 @@ local function addPositionButton(parent, carryable, menu)
         local safeRef = tes3.makeSafeObjectHandle(reference)
         timer.delayOneFrame(function()
             logger:debug("Positioning after frame")
-            -- Put those hands away.
-            if (tes3.mobilePlayer.weaponReady) then
-                tes3.mobilePlayer.weaponReady = false
-            elseif (tes3.mobilePlayer.castReady) then
-                tes3.mobilePlayer.castReady = false
-            end
             if safeRef and safeRef:valid() then
                 logger:debug("Ref is safe, start positioning %s", reference)
                 Positioner.startPositioning{
@@ -263,6 +273,7 @@ end
 function Container.addCarryableButtonsToMenu(e)
     local menu = e.menu
     local carryable = e.carryable
+    if not carryable or not carryable:canManage(carryable:getContainerRef()) then return end
 
     -- disable UI Expansions filter and capacity elements
     local uiExpFilterBlock = menu:findChild("UIEXP:ContentsMenu:FilterBlock")

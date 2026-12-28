@@ -113,22 +113,10 @@ config.experimental = mwse.loadConfig("craftingFramework-experimental", {
     snapSearchRadius = 50,
 })
 
-local persistentDefault = {
+local PersistentData = require("CraftingFramework.util.PersistentData")
+config.persistent = PersistentData.new(config.configPath, {
     knownRecipes = {},
     placementSetting = 'align',
-}
-
-config.persistent = setmetatable({}, {
-    __index = function(_, key)
-        if not tes3.player then return end
-        tes3.player.data[config.configPath] = tes3.player.data[config.configPath] or persistentDefault
-        return tes3.player.data[config.configPath][key]
-    end,
-    __newindex = function(_, key, value)
-        if not tes3.player then return end
-        tes3.player.data[config.configPath] = tes3.player.data[config.configPath] or persistentDefault
-        tes3.player.data[config.configPath][key] = value
-    end
 })
 
 return config

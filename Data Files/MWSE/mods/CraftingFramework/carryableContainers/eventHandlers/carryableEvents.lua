@@ -9,10 +9,12 @@ local Container = require("CraftingFramework.carryableContainers.components.Cont
 ]]
 ---@param e equipEventData
 local function onEquipContainer(e)
+    if e.reference and e.reference ~= tes3.player then return end
     logger:debug("equip")
     local carryableMisc = CarryableContainer:new{
         item = e.item,
         itemData = e.itemData,
+        ownerRef = e.reference,
     }
     if carryableMisc then
         logger:debug("Opening container %s", carryableMisc.item.id)
@@ -29,7 +31,7 @@ event.register("equip", onEquipContainer)
 ]]
 ---@param e activateEventData
 local function onActivateContainer(e)
-
+    if e.activator and e.activator ~= tes3.player then return end
     logger:debug("activate")
     if tes3ui.menuMode() then
         logger:debug("Menu mode, skip")
@@ -40,6 +42,7 @@ local function onActivateContainer(e)
     --If activating a misc item, pick up if shift down, otherwise open
     local miscCarryable = CarryableContainer:new{ reference = e.target }
     if miscCarryable then
+        if not tes3.hasOwnershipAccess{target = e.target} then return end
         if miscCarryable.containerConfig.blockWorldActivate then
             logger:debug("Blocking world activate")
             return
@@ -55,6 +58,8 @@ local function onActivateContainer(e)
 
     local containerCarryable = CarryableContainer:new{ containerRef = e.target }
     if containerCarryable then
+        if Container.isOpening(e.target) then return end
+        if not containerCarryable:canManage(e.target) then return end
         if containerCarryable.containerConfig.blockWorldActivate then
             logger:debug("Blocking world activate")
             return true
@@ -75,32 +80,24 @@ event.register("activate", onActivateContainer)
     When a tile is updated, set the flag to true and then check it in the enterFrame event
 ]]
 local tileUpdatedThisFrame = false
-local function updateOnTransfer()
-    if not tileUpdatedThisFrame then return end
-
-    local miscId = Container.getOpenContainerMiscId()
-    if miscId then
-        logger:debug("We are in a carryable container inventory, miscRef ID: %s", miscId)
-
-        local miscObject = tes3.getObject(miscId)--[[@as tes3misc]]
-        logger:debug("miscObject: %s", miscObject)
-        if miscObject then
-            logger:debug("Found the misc item object")
-            local carryableMisc = CarryableContainer:new{
-                item = miscObject,
-            }
-            if carryableMisc then
-                logger:debug("Updating weight and checking block transfer")
-                carryableMisc:checkAndBlockTransfer()
-                carryableMisc:updateStats()
-            end
-        end
+local function updateContainer(ref)
+    local bag = ref and CarryableContainer:new{containerRef = ref}
+    if bag and bag:canManage(ref) then
+        bag:checkAndBlockTransfer()
     end
-
-    tileUpdatedThisFrame = false
 end
-event.register("enterFrame", updateOnTransfer)
 
+event.register("enterFrame", function()
+    if not tileUpdatedThisFrame then return end
+    updateContainer(Container.getMenuReference())
+    tileUpdatedThisFrame = false
+end)
+
+-- Closing or switching containers before enterFrame must not skip the
+-- filter and cycle checks or leave a nested parent's displayed weight stale.
+event.register("containerClosed", function(e)
+    if tileUpdatedThisFrame then updateContainer(e.reference) end
+end)
 
 event.register("itemTileUpdated", function(e)
     if tileUpdatedThisFrame then return end
@@ -135,18 +132,24 @@ event.register("itemTileUpdated", function(itemTileEventData)
         if not tileData then return end
 
         logger:debug("Clicked on container")
-        local container = CarryableContainer:new{ item = tileData.item, itemData = tileData.itemData }
+        local menu = e.source:getTopLevelMenu()
+        local owner = tes3.player
+        if menu and menu.name == "MenuContents" then
+            owner = Container.getMenuReference(menu)
+            if not owner then return end
+        end
+        local container = CarryableContainer:new{ item = tileData.item, itemData = tileData.itemData, ownerRef = owner }
         if not container then
             logger:debug("not a carryable container")
             return
         end
         if util.isQuickModifierDown() and not util.getHeldTile() then
-            local isEquipped = tes3.player.object:hasItemEquipped(tileData.item)
+            local isEquipped = owner == tes3.player and tes3.player.object:hasItemEquipped(tileData.item)
             --menu click sound
             tes3.worldController.menuClickSound:play()
-            container:openFromInventory()
+            local opened = container:openFromInventory()
 
-            if isEquipped then
+            if opened and isEquipped then
                 logger:debug("Container is equipped, triggering equip again in case it was replaced")
                 tes3.mobilePlayer:equip{ item = container.item }
             end
@@ -163,7 +166,17 @@ event.register("itemTileUpdated", function(itemTileEventData)
 end)
 
 event.register("loaded", function()
+    tileUpdatedThisFrame = false
     CarryableContainer.recalculateEncumbrance()
+    -- An enchanted item can outlive the intermediate copy it was made from.
+    -- Restore its registration from the saved root without replaying a transfer.
+    for id, base in pairs(config.persistent.miscCopyToBaseMapping) do
+        if not config.registeredCopies[id] and not config.persistent.retiredCopies[id]
+            and config.registeredContainers[base] then
+            local original, copy = tes3.getObject(base), tes3.getObject(id)
+            if original and copy then CarryableContainer.onLoad(original, copy) end
+        end
+    end
     for originalId, copiedId in pairs(config.persistent.containerCopies) do
         logger:info("Registering copied carryable container. Original: %s, New: %s",
         originalId, copiedId)
@@ -172,15 +185,15 @@ event.register("loaded", function()
             ---@type CarryableContainer.containerConfig
             local newConfig = table.copy(containerConfig)
             newConfig.itemId = copiedId
-            CarryableContainer.register(newConfig)
+            newConfig.copyBaseId = originalId:lower()
+            CarryableContainer.register(newConfig, true)
         end
     end
 
-    --remove any ids from miscCopyToContainerMapping that don't exist as keys in miscCopyToBaseMapping
+    -- Even a partial link may be the only remaining evidence of ownership.
     for miscId, _ in pairs(config.persistent.miscCopyToContainerMapping) do
-        if not config.persistent.miscCopyToBaseMapping[miscId] then
-            logger:warn("Removing invalid miscCopyToContainerMapping entry: %s", miscId)
-            config.persistent.miscCopyToContainerMapping[miscId] = nil
+        if not config.getCopyBase(miscId) then
+            logger:warn("Preserving incomplete storage link for %s", miscId)
         end
     end
 end)
