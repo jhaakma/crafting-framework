@@ -75,7 +75,8 @@ end
 function MaterialStorage.isValidStoredMaterial(storedMaterial)
     local carryable = CarryableContainer:new{ item = storedMaterial.item }
     if carryable then
-        local containerRef = carryable:getContainerRef()
+        local containerRef, reason = carryable:getContainerRef()
+        if reason then return false end
         if containerRef then
             if #containerRef.object.inventory.items > 0 then
                 logger:warn("Found non-empty carryable container material")
@@ -86,9 +87,16 @@ function MaterialStorage.isValidStoredMaterial(storedMaterial)
     return true
 end
 
---[[
-    The list of nearby storage refs is cached for one simulation frame
-]]
+local function canUseStorage(ref)
+    if ref.deleted or ref.disabled or CarryableContainer.isBrokenStorage(ref) then return false end
+    if ref.object.objectType == tes3.objectType.container then
+        return not tes3.getLocked{reference = ref} and not tes3.getTrap{reference = ref}
+            and tes3.hasOwnershipAccess{target = ref}
+    end
+    -- Custom stock providers can be non-container references, e.g. wood piles.
+    return true
+end
+
 ---@param maxDistance number The distance to search for nearby material storages
 function MaterialStorage.getNearbyStorageRefs(maxDistance)
     logger:trace("Getting nearby storage refs")
@@ -101,7 +109,7 @@ function MaterialStorage.getNearbyStorageRefs(maxDistance)
             logger:trace("Ignoring %s because it is too far away", storageRef.object.name)
             return
         end
-        if storageRef.deleted then return end
+        if not canUseStorage(storageRef) then return end
         table.insert(storageRefs, storageRef)
     end)
     return storageRefs
@@ -109,14 +117,26 @@ end
 
 
 ---@return CraftingFramework.MaterialStorage.storedMaterial[]?
-function MaterialStorage.getNearbyMaterialsCache()
-    return tes3.player.tempData.nearbyMaterials
+function MaterialStorage.getNearbyMaterialsCache(e)
+    local data = tes3.player.tempData
+    local scope = data.nearbyMaterialsScope
+    if e and scope and (scope.maxDistance ~= e.maxDistance
+        or scope.ignoreNearbyContainers ~= (e.ignoreNearbyContainers == true)
+        or scope.searchAllContainers ~= (e.searchAllContainers == true)) then
+        return nil
+    end
+    return data.nearbyMaterials
 end
 
 ---@param materials CraftingFramework.MaterialStorage.storedMaterial[]
-function MaterialStorage.setNearbyMaterialsCache(materials)
+function MaterialStorage.setNearbyMaterialsCache(materials, e)
     logger:trace("Setting nearby materials cache")
     tes3.player.tempData.nearbyMaterials = materials
+    tes3.player.tempData.nearbyMaterialsScope = {
+        maxDistance = e and e.maxDistance or 1000,
+        ignoreNearbyContainers = e and e.ignoreNearbyContainers == true or false,
+        searchAllContainers = e and e.searchAllContainers == true or false,
+    }
     --Log all cached materials
     for _, storedMaterial in ipairs(materials) do
         logger:trace("Cached %s %s in %s",
@@ -125,14 +145,35 @@ function MaterialStorage.setNearbyMaterialsCache(materials)
         storedMaterial.storedIn.object.name
     )
     end
+    -- The inventory and crafting menus pause simulation timers.
     timer.delayOneFrame(function()
-        MaterialStorage.clearNearbyMaterialsCache()
-    end)
+        if tes3.player and MaterialStorage.getNearbyMaterialsCache() == materials then
+            MaterialStorage.clearNearbyMaterialsCache()
+        end
+    end, timer.real)
 end
 
 function MaterialStorage.clearNearbyMaterialsCache()
     logger:trace("Clearing nearby materials cache")
     tes3.player.tempData.nearbyMaterials = nil
+    tes3.player.tempData.nearbyMaterialsScope = nil
+end
+
+-- Recipe list sorting and filtering can evaluate hundreds of requirements
+-- against the same snapshot. Index it once, only when counts are needed.
+function MaterialStorage.getNearbyMaterialCounts(e)
+    local rows = MaterialStorage.getNearbyMaterials(e)
+    local scope = tes3.player.tempData.nearbyMaterialsScope
+    if scope and scope.counts then return scope.counts end
+    local counts = {}
+    for _, row in ipairs(rows) do
+        if row.count > 0 then
+            local id = row.item.id:lower()
+            counts[id] = (counts[id] or 0) + math.floor(row.count)
+        end
+    end
+    if scope then scope.counts = counts end
+    return counts
 end
 
 ---@class CraftingFramework.MaterialStorage.getNearbyMaterials.params
@@ -145,13 +186,14 @@ end
 function MaterialStorage.getNearbyMaterials(e)
     logger:trace("Getting nearby materials")
 
-    local cache = MaterialStorage.getNearbyMaterialsCache()
+    local cache = MaterialStorage.getNearbyMaterialsCache(e)
     if cache then
         logger:trace("Using cached nearby materials")
         return cache
     end
 
     local nearbyMaterials = {}
+    local searched = {}
 
     if not e.ignoreNearbyContainers then
         logger:trace("- Searching nearby containers")
@@ -161,6 +203,7 @@ function MaterialStorage.getNearbyMaterials(e)
         for _, ref in ipairs(storageRefs) do
             local materialStorage = MaterialStorage.getStorageForRef(ref)
             if materialStorage then
+                searched[ref] = true
                 logger:assert(materialStorage~=nil, "No material storage registered for %s", ref.baseObject.id)
                 local storedMaterials = materialStorage:getMaterials(ref)
                 for _, storedMaterial in ipairs(storedMaterials) do
@@ -173,10 +216,14 @@ function MaterialStorage.getNearbyMaterials(e)
             ---find all containers which aren't already storages
             for _, cell in pairs(tes3.getActiveCells()) do
                 for containerRef in cell:iterateReferences(tes3.objectType.container) do
-                    local isValid = containerRef.object.organic ~= true
+                    local isValid = not MaterialStorage.referenceManager.references[containerRef]
+                        and not containerRef.deleted and not containerRef.disabled
+                        and tes3.player.position:distance(containerRef.position) <= e.maxDistance
+                        and containerRef.object.organic ~= true
                         and tes3.getOwner{ reference = containerRef } == nil
-                        and not MaterialStorage.referenceManager.references[containerRef]
+                        and canUseStorage(containerRef)
                     if isValid then
+                        searched[containerRef] = true
                         local storedMaterials = MaterialStorage:getMaterials(containerRef)
                         for _, storedMaterial in ipairs(storedMaterials) do
                             table.insert(nearbyMaterials, storedMaterial)
@@ -190,7 +237,8 @@ function MaterialStorage.getNearbyMaterials(e)
     --Search carryable containers in player inventory
     for _, carryable in ipairs(CarryableContainer.getCarryableContainersInInventory()) do
         local carryableRef = carryable:getContainerRef()
-        if carryableRef then
+        if carryableRef and not searched[carryableRef] then
+            searched[carryableRef] = true
             local storedMaterials = MaterialStorage:getMaterials(carryableRef)
             for _, storedMaterial in ipairs(storedMaterials) do
                 table.insert(nearbyMaterials, storedMaterial)
@@ -213,7 +261,7 @@ function MaterialStorage.getNearbyMaterials(e)
     end
 
     logger:trace("Found %s nearby materials", #nearbyMaterials)
-    MaterialStorage.setNearbyMaterialsCache(nearbyMaterials)
+    MaterialStorage.setNearbyMaterialsCache(nearbyMaterials, e)
     return nearbyMaterials
 end
 
@@ -262,6 +310,7 @@ function MaterialStorage:removeItem(params)
         playSound = false,
         updateGUI = false
     }
+    if numRemoved > 0 then MaterialStorage.clearNearbyMaterialsCache() end
     return numRemoved
 end
 

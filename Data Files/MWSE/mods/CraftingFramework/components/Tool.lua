@@ -63,58 +63,60 @@ function Tool:getName()
 end
 
 function Tool:hasInInventory(checkEquipped)
-    for id, _ in pairs(self:getToolIds()) do
-        local obj = tes3.getObject(id) --[[@as tes3misc]]
-        if obj then
-            local itemStack = tes3.player.object.inventory:findItemStack(obj)
-            if itemStack then
-                if checkEquipped then
-                    local equippedObject = tes3.mobilePlayer.readiedWeapon and tes3.mobilePlayer.readiedWeapon.object
-                    if itemStack.object == equippedObject then return true end
-                else
-                    return true
-                end
-            end
+    for id in pairs(self:getToolIds()) do
+        local obj = tes3.getObject(id)
+        if obj and tes3.player.object.inventory:findItemStack(obj)
+            and (not checkEquipped or tes3.player.object:hasItemEquipped(obj)) then
+            return true
         end
     end
     return false
 end
 
+-- Find both the eligible stack and the precise copy to wear. A stack may
+-- contain new tools without item data alongside worn or broken copies.
+function Tool.selectItem(obj, equipped, count)
+    local actor = tes3.player.object
+    local stack = actor.inventory:findItemStack(obj)
+    if not stack or stack.count < (count or 1) then return end
+    if equipped and not actor:hasItemEquipped(obj) then return end
+    if not obj.maxCondition then return stack end
 
----@param amount number
-function Tool:use(amount)
-    amount = amount or 1
-    log:debug("Using tool, degrading by %s", amount)
-    for id, _ in pairs(self:getToolIds()) do
-        local obj = tes3.getObject(id) --[[@as tes3misc]]
-        if obj then
-            local itemStack = tes3.player.object.inventory:findItemStack(obj)
-            if itemStack then
-                if not itemStack.object.maxCondition then
-                    log:debug("Found invincible tool, skipping: %s", self:getName())
-                    return
-                end
-                log:debug("Found in inventory: %s", itemStack.object.id)
-                if not itemStack.variables then
-                    tes3.addItemData{
-                        to = tes3.player,
-                        item = itemStack.object,
-                        updateGUI = true
-                    }
-                end
-                for _, itemData in ipairs(itemStack.variables) do
-                    if itemData.condition > 0 then
-                        log:debug("Degrading condition of tool: %s", self:getName())
-                        itemData.condition = math.max(0, itemData.condition - amount)
-                        return
-                    end
-                end
-                log:debug("Couldn't find an itemData with condition to degrade")
-                return
+    local variables = stack.variables
+    if variables then
+        for _, data in ipairs(variables) do
+            if data.condition and data.condition > 0
+                and (not equipped or actor:hasItemEquipped(obj, data)) then
+                return stack, data
             end
         end
     end
-    log:debug("Couldn't find any item to degrade")
+    -- MWSE gives equipped tools item data. A pristine spare must not
+    -- substitute for a broken equipped instance.
+    if not equipped and (not variables or #variables < stack.count) then
+        return stack
+    end
+end
+
+function Tool:findUsable(equipped, count)
+    for id in pairs(self:getToolIds()) do
+        local obj = tes3.getObject(id)
+        if obj then
+            local stack, data = Tool.selectItem(obj, equipped, count)
+            if stack then return stack, data end
+        end
+    end
+end
+
+---@param amount number
+function Tool:use(amount, equipped, count)
+    local stack, data = self:findUsable(equipped, count)
+    if not stack then return false end
+    if not stack.object.maxCondition then return true end
+    data = data or tes3.addItemData{ to = tes3.player, item = stack.object, updateGUI = true }
+    if not data or not data.condition then return false end
+    data.condition = math.max(0, data.condition - (amount or 1))
+    return true
 end
 
 ---Gets a list of tool IDs. Only guaranteed to include items that are in teh player's inventory.

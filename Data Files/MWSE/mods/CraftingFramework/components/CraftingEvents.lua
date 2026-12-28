@@ -18,7 +18,9 @@ end, { priority = -300 })
 
 event.register("CraftingFramework:EndPlacement", function(e)
     local reference = e.reference
-    local craftable = Craftable.getCraftable(e.reference.baseObject.id)
+    if not reference or reference.deleted then return end
+    local id = reference.baseObject.id
+    local craftable = Craftable.getPlacedCraftable(id) or Craftable.getCraftable(id)
     if not craftable then return end
     if craftable.positionCallback then
         craftable:positionCallback{ reference = reference}

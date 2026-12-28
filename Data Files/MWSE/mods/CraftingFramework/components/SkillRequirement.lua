@@ -130,7 +130,8 @@ function SkillRequirement:progressSkill()
     local vanillaSkill = self:getVanillaSkill()
     if vanillaSkill then
         logger:trace("Vanilla skill")
-        tes3.mobilePlayer:exerciseSkill(vanillaSkill, self:getV2Progress())
+        -- exerciseSkill takes the raw enum, unlike the one-based skills array.
+        tes3.mobilePlayer:exerciseSkill(tes3.skill[self.skill], self:getV2Progress())
         return
     end
 

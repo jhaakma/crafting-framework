@@ -1,8 +1,8 @@
 local Util = require("CraftingFramework.util.Util")
 local PassTime = require("CraftingFramework.util.PassTime")
-local Async = require("CraftingFramework.util.Async")
 local log = Util.createLogger("Recipe")
-local Material = require("CraftingFramework.components.Material")
+local MaterialPlan = require("CraftingFramework.components.MaterialPlan")
+local MaterialStorage = require("CraftingFramework.components.MaterialStorage")
 local Craftable = require("CraftingFramework.components.Craftable")
 local SkillRequirement = require("CraftingFramework.components.SkillRequirement")
 local CustomRequirement = require("CraftingFramework.components.CustomRequirement")
@@ -137,7 +137,7 @@ function Recipe:new(data)
     ---@cast data CraftingFramework.Recipe
     recipe.craftable = data.craftable or {}
     for field, _ in pairs(craftableFields) do
-        if not recipe.craftable[field] then
+        if recipe.craftable[field] == nil then
             recipe.craftable[field] = data[field]
         end
     end
@@ -181,19 +181,16 @@ function Recipe:learn()
 end
 
 function Recipe:unlearn()
-    self.knownByDefault = false
-    config.persistent.knownRecipes[self.id] = nil
+    config.persistent.knownRecipes[self.id] = false
 end
 
 function Recipe:isKnown()
     if self.knowledgeRequirement then
         return self:knowledgeRequirement()
     end
-    if self.knownByDefault then
-        return true
-    end
-    local knownRecipe = config.persistent.knownRecipes[self.id]
-    return knownRecipe
+    local known = config.persistent.knownRecipes[self.id]
+    if known ~= nil then return known end
+    return self.knownByDefault
 end
 
 --[[
@@ -211,80 +208,130 @@ function Recipe:doKeepMenuOpen()
         or self.craftable:isCarryable()
 end
 
----@param e { timePasses: boolean?, defaultCraftTime: number?, afterCallback: function?, defaultSoundType?: string }
-function Recipe:craft(e)
-    log:debug("Crafting %s", self.id)
+-- Only one real-time craft may own the player's controls and fades.
+local active
+local controlFields = { "controlsDisabled", "jumpingDisabled", "attackDisabled", "magicDisabled", "mouseLookDisabled" }
 
-    local function doCraft()
-        ---@type table<string, number>
-        local materialsUsed = {}
-        for _, materialReq in ipairs(self.materials) do
-            local material = Material.getMaterial(materialReq.material)
-            local itemsUsed = material:use(materialReq.count)
-            for id, count in pairs(itemsUsed) do
-                if count > 0 then
-                    materialsUsed[id] = (materialsUsed[id] or 0) + count
-                end
-            end
-        end
-        for _, toolReq in ipairs(self.toolRequirements) do
-            if toolReq.tool and toolReq.conditionPerUse then
-                log:debug("Has conditionPerUse, using tool")
-                toolReq.tool:use(toolReq.conditionPerUse)
-            end
-        end
-        self.craftable:craft(materialsUsed)
-        --progress skills
-        for _, skillRequirement in ipairs(self.skillRequirements) do
-            log:debug("Progressing skill %s", skillRequirement.skill)
-            skillRequirement:progressSkill()
-        end
-        if e.afterCallback then
-            e.afterCallback()
+local function finish(job)
+    if active ~= job then return end
+    active = nil
+    job.recipe.isCrafting = nil
+    if tes3.mobilePlayer == job.player then
+        for _, key in ipairs(controlFields) do job.player[key] = job.controls[key] end
+        tes3.worldController.flagMenuMode = job.menuMode
+        if job.faded then tes3.fadeIn{ duration = 0.1 } end
+    end
+    if job.wait then job.wait:cancel() end
+    if job.clock then job.clock:cancel() end
+end
+
+function Recipe:cancelCraft()
+    if active and active.recipe == self then finish(active) end
+end
+
+event.register("load", function()
+    if active then finish(active) end
+end)
+
+local function commit(recipe, options)
+    -- Re-evaluate all requirements after the wait, before spending anything.
+    local ready, reason = recipe:meetsAllRequirements()
+    if not ready then return false, reason end
+    local plan, why = MaterialPlan.build(recipe.materials)
+    if not plan then return false, why end
+    local used, failure = plan:consume()
+    if not used then return false, failure end
+    for _, requirement in ipairs(recipe.toolRequirements) do
+        if requirement.tool and requirement.conditionPerUse and not requirement:use() then
+            plan:refund()
+            return false, "You no longer have the required tools."
         end
     end
+    if recipe.craftable:craft(used, options.onPlacementStarted) == false then
+        plan:refund()
+        return false, "The crafted object could not be created."
+    end
+    for _, skill in ipairs(recipe.skillRequirements) do skill:progressSkill() end
+    return true
+end
 
-    --play sound immediately whether there's a timer or not
-    self.craftable:playCraftingSound{ defaultSoundType = e.defaultSoundType}
+local function runCraft(self, e, onFailure)
+    local function fail(reason)
+        onFailure()
+        tes3.messageBox(reason or "You cannot craft this recipe.")
+        return false
+    end
+    if active then return fail("You are already crafting.") end
+    -- Inventory may have changed since the menu checked this recipe, even this frame.
+    MaterialStorage.clearNearbyMaterialsCache()
+    local ready, reason = self:meetsAllRequirements()
+    if not ready then return fail(reason) end
+    self.craftable:playCraftingSound{defaultSoundType = e.defaultSoundType}
+    local hours = self.timeTaken or e.defaultCraftTime or 0
+    local function complete()
+        local ok, message = commit(self, e)
+        if not ok then return fail(message) end
+        if e.afterCallback then e.afterCallback() end
+        return true
+    end
+    if not e.timePasses or hours <= 0 then return complete() end
 
-    local craftTime = self.timeTaken or e.defaultCraftTime or 0
-    log:debug("Craft time: %s", craftTime)
-    if e.timePasses == true and craftTime > 0 then
-        self.isCrafting = true
-        local secondsFadeOut = math.clamp(craftTime * 0.5, 0.25, 1)
-        local secondsWait = math.clamp(craftTime * 0.5, 0.25, 2)
-        local secondsFadeIn = math.clamp(craftTime * 0.5, 0.25, 1)
-
+    local job = {
+        recipe = self, player = tes3.mobilePlayer, controls = {},
+        menuMode = tes3.worldController.flagMenuMode,
+    }
+    for _, key in ipairs(controlFields) do job.controls[key] = job.player[key] end
+    active = job
+    self.isCrafting = true
+    local fade = math.clamp(hours * 0.5, 0.25, 1)
+    local wait = math.clamp(hours * 0.5, 0.25, 2)
+    local function guarded(fn)
+        return function()
+            if active ~= job then return end
+            local ok, err = xpcall(fn, debug.traceback)
+            if not ok then
+                finish(job)
+                onFailure()
+                error(err)
+            end
+        end
+    end
+    guarded(function()
         Util.disableControls()
-        ---@diagnostic disable-next-line
         tes3.worldController.flagMenuMode = false
-        tes3.fadeOut{ duration = secondsFadeOut }
-        PassTime.new{
-            duration = secondsFadeOut,
-            hoursPassed = craftTime,
-        }:run()
+        job.faded = true
+        tes3.fadeOut{duration = fade}
+        job.clock = PassTime.new{duration = fade, hoursPassed = hours}:run(function() return active == job end)
+        job.wait = timer.start{type = timer.real, duration = fade + wait, callback = guarded(function()
+            job.clock = nil
+            job.faded = false
+            tes3.fadeIn{duration = fade}
+            job.wait = timer.start{type = timer.real, duration = fade, callback = guarded(function()
+                job.wait = nil
+                -- Release the old controls before a placement or a callback takes ownership.
+                finish(job)
+                complete()
+            end)}
+        end)}
+    end)()
+    return true
+end
 
-        local async = Async:new()
-        async:wait{ type = timer.real, duration = secondsFadeOut + secondsWait }
-
-        async:step("fadeIn", function(next)
-            tes3.fadeIn{ duration = secondsFadeIn }
-            next()
-        end)
-
-        async:wait{ type = timer.real, duration = secondsFadeIn }
-        async:step("craft", function(next)
-            ---@diagnostic disable-next-line
-            tes3.worldController.flagMenuMode = self:doKeepMenuOpen()
-            doCraft()
-            Util.enableControls()
-            self.isCrafting = nil
-        end)
-        async:start()
-    else
-        log:debug("Crafting immediately %s", self.id)
-        doCraft()
+---@param e { timePasses: boolean?, defaultCraftTime: number?, afterCallback: function?, defaultSoundType?: string, onPlacementStarted?: function, onFailure?: function }
+function Recipe:craft(e)
+    e = e or {}
+    local notify = e.onFailure
+    local function onFailure()
+        local callback = notify
+        notify = nil
+        if callback then callback() end
     end
+    local ok, result = xpcall(function() return runCraft(self, e, onFailure) end, debug.traceback)
+    if not ok then
+        onFailure()
+        error(result)
+    end
+    return result
 end
 
 ---@return tes3object|nil object
@@ -310,22 +357,8 @@ end
 ---@return boolean
 ---@return string|nil reason
 function Recipe:hasMaterials()
-    for _, materialReq in ipairs(self.materials) do
-        local material = Material.getMaterial(materialReq.material)
-        if not material then
-            log:error("Can not craft %s, required material '%s' has not been registered", self.id, materialReq.material)
-            return false, "You do not have the required materials"
-        end
-        --Material requirements only count if at lease one of the ingredients registered to that
-        --  material exists in the game
-        if material:hasValidIngredient() then
-            local numRequired = materialReq.count
-            if not material:checkHasIngredient(numRequired) then
-                return false, "You do not have the required materials"
-            end
-        end
-    end
-    return true
+    local plan, reason = MaterialPlan.build(self.materials)
+    return plan ~= nil, reason
 end
 
 ---@return boolean
@@ -335,10 +368,7 @@ function Recipe:meetsToolRequirements()
         local tool = toolRequirement.tool
         if not tool then
             log:error("For recipe %s, required tool has not been registered", self.id)
-            return true
-        end
-        log:debug("Checking tool requirements met")
-        if not toolRequirement:hasTool() then
+        elseif not toolRequirement:hasTool() then
             return false, "You do not have the required tools"
         end
     end
@@ -374,6 +404,11 @@ end
 ---@return boolean
 ---@return string|nil reason
 function Recipe:meetsAllRequirements()
+    local output = self.craftable
+    if not output.noResult then
+        local id = output:isCarryable() and output.id or output:getPlacedObjectId()
+        if not id or not tes3.getObject(id) then return false, "The crafting result is unavailable." end
+    end
     local reqs = {
         self.meetsCustomRequirements,
         self.hasMaterials,

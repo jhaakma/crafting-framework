@@ -24,6 +24,7 @@ local function checkUsage(count, sources, expected)
         ["CraftingFramework.components.ReferenceManager"] = { new = noop },
         ["CraftingFramework.carryableContainers.components.CarryableContainer"] = {
             getCarryableContainersInInventory = function() return {} end,
+            refreshInventoryStats = noop,
         },
     }
     local env = setmetatable({

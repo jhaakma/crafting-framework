@@ -53,7 +53,7 @@ end
 ---@return CraftingFramework.Material|nil material
 function Material.getMaterialOfItem(itemId)
     for _, material in pairs(Material.registeredMaterials) do
-        if material:isMaterial(itemId) then
+        if material:itemIsMaterial(itemId) then
             return material
         end
     end
@@ -66,6 +66,7 @@ end
 function Material:new(data)
     Util.validate(data, Material.schema)
     data = table.copy(data)
+    data.id = data.id:lower()
     if not Material.registeredMaterials[data.id] then
         Material.registeredMaterials[data.id] = {
             id = data.id,
@@ -127,6 +128,12 @@ end
 
 
 
+function Material.refreshInventory()
+    MaterialStorage.clearNearbyMaterialsCache()
+    CarryableContainer.refreshInventoryStats()
+    tes3ui.forcePlayerInventoryUpdate()
+end
+
 --Removes the required number of ingredients from the player
 -- or any nearby containers
 ---@return table<string, number> itemsUsed - A table of item ids and the number of items used
@@ -134,12 +141,13 @@ function Material:use(count)
     logger:debug("Using %s %s", count, self.name)
     local itemsUsed = {}
     local remaining = count
+    local storedMaterials
     for id, _ in pairs(self.ids) do
         -- MWSE removes at least one item even when the requested count is zero.
         if remaining <= 0 then break end
         local item = tes3.getObject(id)
         if item then
-            local storedMaterials = MaterialStorage.getNearbyMaterials{
+            storedMaterials = storedMaterials or MaterialStorage.getNearbyMaterials{
                 maxDistance = 1000,
                 searchAllContainers = false,
             }
@@ -162,10 +170,7 @@ function Material:use(count)
             end
         end
     end
-    for _, carryable in ipairs(CarryableContainer.getCarryableContainersInInventory()) do
-        carryable:updateStats()
-    end
-    tes3ui.forcePlayerInventoryUpdate()
+    Material.refreshInventory()
     return itemsUsed
 end
 

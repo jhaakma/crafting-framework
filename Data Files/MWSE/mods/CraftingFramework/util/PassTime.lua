@@ -15,13 +15,14 @@ function PassTime.new(e)
 end
 
 --- Run the pass time function
-function PassTime:run()
-    local iterations = self.frequency * self.duration
-    timer.start({
+function PassTime:run(isActive)
+    local iterations = math.max(1, math.floor(self.frequency * self.duration + 0.5))
+    return timer.start({
         type = timer.real,
         iterations = iterations,
         duration = (self.duration / iterations),
         callback = function()
+            if isActive and not isActive() then return end
             local gameHour = tes3.findGlobal("gameHour") --[[@as tes3globalVariable]]
             gameHour.value = gameHour.value + (self.hoursPassed / iterations)
         end
