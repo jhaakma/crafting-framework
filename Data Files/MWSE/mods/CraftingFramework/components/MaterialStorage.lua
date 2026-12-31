@@ -30,6 +30,7 @@ local CarryableContainer = require("CraftingFramework.carryableContainers.compon
 --- are available
 ---@class CraftingFramework.MaterialStorage : CraftingFramework.MaterialStorage.data
 local MaterialStorage = {
+    defaultSearchDistance = 1000,
     ---@type CraftingFramework.MaterialStorage[]
     registeredMaterialStorages = {}
 }
@@ -133,7 +134,7 @@ function MaterialStorage.setNearbyMaterialsCache(materials, e)
     logger:trace("Setting nearby materials cache")
     tes3.player.tempData.nearbyMaterials = materials
     tes3.player.tempData.nearbyMaterialsScope = {
-        maxDistance = e and e.maxDistance or 1000,
+        maxDistance = e and e.maxDistance or MaterialStorage.defaultSearchDistance,
         ignoreNearbyContainers = e and e.ignoreNearbyContainers == true or false,
         searchAllContainers = e and e.searchAllContainers == true or false,
     }

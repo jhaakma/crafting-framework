@@ -49,7 +49,7 @@ local function allocate(requirements, forRemoval)
         if material:hasValidIngredient() then
             local count = req.count or 1
             if count < 0 or count % 1 ~= 0 then return nil, missing end
-            counts = counts or Storage.getNearbyMaterialCounts{ maxDistance = 1000 }
+            counts = counts or Storage.getNearbyMaterialCounts{ maxDistance = Storage.defaultSearchDistance }
             for id in pairs(material.ids) do
                 if counts[id] and not stock[id] then
                     stock[id] = { free = counts[id], assigned = {} }
@@ -64,7 +64,7 @@ local function allocate(requirements, forRemoval)
     end
     if not forRemoval or not counts then return plan end
     -- Convert assigned totals back to concrete sources in their normal priority.
-    local rows = Storage.getNearbyMaterials{ maxDistance = 1000 }
+    local rows = Storage.getNearbyMaterials{ maxDistance = Storage.defaultSearchDistance }
     for _, row in ipairs(rows) do
         local id = row.item.id:lower()
         local source = stock[id]

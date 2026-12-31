@@ -148,7 +148,7 @@ function Material:use(count)
         local item = tes3.getObject(id)
         if item then
             storedMaterials = storedMaterials or MaterialStorage.getNearbyMaterials{
-                maxDistance = 1000,
+                maxDistance = MaterialStorage.defaultSearchDistance,
                 searchAllContainers = false,
             }
             for _, storedMaterial in ipairs(storedMaterials) do
@@ -182,7 +182,7 @@ function Material:getItemCount(id)
     if item then
         local count = 0
         local storedMaterials = MaterialStorage.getNearbyMaterials{
-            maxDistance = 1000,
+            maxDistance = MaterialStorage.defaultSearchDistance,
             searchAllContainers = false,
         }
         for _, storedMaterial in ipairs(storedMaterials) do
@@ -198,7 +198,7 @@ end
 function Material:getCount()
     local count = 0
     local storedMaterials = MaterialStorage.getNearbyMaterials{
-        maxDistance = 1000,
+        maxDistance = MaterialStorage.defaultSearchDistance,
         searchAllContainers = false,
     }
     for _, storedMaterial in ipairs(storedMaterials) do

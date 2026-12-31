@@ -4,7 +4,8 @@ local Tool = require("CraftingFramework.components.Tool")
 ---@class CraftingFramework.ToolRequirement.data
 ---@field tool string **Required.** The id of the required tool. This is the id used as the tool's unique identifer within Crafting Framework. It shouldn't be confused with item ids defined in the Construction Set.
 ---@field equipped? boolean When `true`, the player needs to have the tool equipped to be considered valid.
----@field count number? How many instances of the tool need to be in the player's inventory.
+---@field count number? How many instances of the same tool item are required.
+---@field allowNearby? boolean Allow enabled, accessible world tools within 1,000 units for explicit tool IDs. Applies only to tools that need neither equipping nor condition loss.
 ---@field conditionPerUse? number Tool's condition will be reduced by this value per use.
 
 ---@class CraftingFramework.ToolRequirement : CraftingFramework.ToolRequirement.data
@@ -15,6 +16,7 @@ local ToolRequirement = {
         fields = {
             tool = { type = "string", required = true },
             equipped = { type = "boolean", required = false },
+            allowNearby = { type = "boolean", required = false },
             count = { type = "number", required = false, default = 1 },
             conditionPerUse = { type = "number", required = false },
         }
@@ -39,10 +41,34 @@ function ToolRequirement:getLabel()
 end
 
 
+function ToolRequirement:usesNearbyTools()
+    return self.allowNearby == true and not self.equipped and not self.conditionPerUse
+end
+
+function ToolRequirement:getNearbyToolCount(item)
+    if self.tool and self:usesNearbyTools() and not Tool.selectItem(item, false, self.count) then
+        return self.tool:countNearby(item)
+    end
+    return 0
+end
+
+local function hasNearbyTool(requirement, item)
+    local carried = Tool.selectItem(item, false)
+    local missing = (requirement.count or 1) - (carried and carried.count or 0)
+    return missing <= 0 or requirement.tool:countNearby(item, missing) >= missing
+end
+
 ---@return boolean
 function ToolRequirement:hasTool()
     -- Unregistered optional tools historically impose no requirement.
-    return not self.tool or self.tool:findUsable(self.equipped, self.count) ~= nil
+    if not self.tool or self.tool:findUsable(self.equipped, self.count) then return true end
+    if self:usesNearbyTools() then
+        for id in pairs(self.tool.ids) do
+            local item = tes3.getObject(id)
+            if item and hasNearbyTool(self, item) then return true end
+        end
+    end
+    return false
 end
 
 function ToolRequirement:use()
@@ -61,7 +87,7 @@ function ToolRequirement:hasToolEquipped()
 end
 
 function ToolRequirement:hasToolCondition()
-    if not self.tool then return true end
+    if not self.tool or self:usesNearbyTools() and self:hasTool() then return true end
     local found = false
     local checkEquipped = self.equipped and self:hasToolEquipped()
     for id in pairs(self.tool:getToolIds()) do
@@ -86,7 +112,8 @@ end
 
 function ToolRequirement:checkToolRequirements(id)
     local obj = tes3.getObject(id)
-    return obj ~= nil and Tool.selectItem(obj, self.equipped, self.count) ~= nil
+    return obj ~= nil and (Tool.selectItem(obj, self.equipped, self.count) ~= nil
+        or self.tool ~= nil and self:usesNearbyTools() and hasNearbyTool(self, obj))
 end
 
 function ToolRequirement:checkToolCondition(obj)

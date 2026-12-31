@@ -422,6 +422,79 @@ test("CF-033 rejected placement restores immediately and leaves no listener",fun
     liveMenu(f,nil)
     assert(f.output==1 and not f.events["CraftingFramework:EndPlacement"])
 end)
+test("An opted-in nearby tool appears in the standard tooltip and is rechecked on completion", function(f)
+    local ids = function(t)
+        local keys = {}
+        for key in pairs(t) do keys[#keys + 1] = key end
+        return keys
+    end
+    f.env.table.keys, f.env.table.size = ids, function(t) return #ids(t) end
+    f.mods.MaterialStorage.defaultSearchDistance = 1000
+    local Tool = f.load("components/Tool")
+    local Requirement = f.load("components/ToolRequirement")
+    local hammer = { id = "hammer", name = "Hammer", icon = "", objectType = "miscItem", maxCondition = 100 }
+    local unrelated = { id = "saw", objectType = "miscItem" }
+    local previousGet = f.t.getObject
+    f.t.getObject = function(id) if id == hammer.id then return hammer end return previousGet(id) end
+    local held
+    f.t.player.object.inventory = setmetatable({}, { __index = {
+        findItemStack = function(_, obj) if obj == hammer then return held end end,
+    } })
+    f.t.getItemCount = function() return held and held.count or 0 end
+    local cell, room = { isInterior = true }, { isInterior = true }
+    local scans = 0
+    local refs = {}
+    cell.iterateReferences = function(_, type, disabled)
+        assert(type == hammer.objectType and disabled == false)
+        scans = scans + 1
+        local i = 0
+        return function() i = i + 1 return refs[i] end
+    end
+    room.iterateReferences = function() error("Scanned a different interior") end
+    f.t.player.cell = cell
+    f.t.player.position = { distance = function(_, d) return d end }
+    f.t.getActiveCells = function() return { cell, room } end
+    f.t.hasOwnershipAccess = function(e) return not e.target.owned end
+    local function world(object, distance)
+        return { baseObject = object, cell = cell, position = distance, sceneNode = {}, stackSize = 1 }
+    end
+    local good, far, owned, disabled, broken = world(hammer, 300), world(hammer, 1001),
+        world(hammer, 100), world(hammer, 200), world(hammer, 250)
+    owned.owned, disabled.disabled, broken.itemData = true, true, { condition = 0 }
+    refs = { world(unrelated, 10), far, owned, disabled, broken, good }
+    Tool:new{ id = "hammer", name = "Hammer", ids = { "hammer" } }
+    local req = Requirement:new{ tool = "hammer", allowNearby = true }
+    assert(req:hasTool() and req:getNearbyToolCount(hammer) == 1)
+    assert(not Requirement:new{ tool = "hammer" }:hasTool())
+    assert(not Requirement:new{ tool = "hammer", allowNearby = true, equipped = true }:hasTool())
+    assert(not Requirement:new{ tool = "hammer", allowNearby = true, conditionPerUse = 1 }:hasTool())
+    Tool:new{ id = "predicate", requirement = function(stack) return stack.object == hammer end }
+    assert(not Requirement:new{ tool = "predicate", allowNearby = true }:hasTool())
+
+    local menu = f.load("components/CraftingMenu"):new{}
+    menu:createToolTooltip(req)
+    assert(f.labels[#f.labels] == "Hammer (0 carried, 1 nearby)")
+    held = { count = 1, object = hammer }
+    local previousScans = scans
+    assert(req:hasTool() and scans == previousScans)
+    assert(Requirement:new{ tool = "hammer", allowNearby = true, count = 2 }:hasTool())
+    held = nil
+
+    f.r.toolRequirements = { req }
+    f.r:craft{ timePasses = true }
+    good.deleted = true
+    f.drain()
+    assert(f.output == 0 and f.paid == 0)
+    good.deleted = false
+    f.r:craft{ timePasses = true }
+    f.env.event.trigger("load", {})
+    f.drain()
+    assert(f.output == 0 and f.paid == 0)
+    f.r:craft{ timePasses = true }
+    f.drain()
+    assert(f.output == 1 and f.paid == 2 and good.stackSize == 1 and good.itemData == nil)
+end)
+
 local passed=suite.totalTests>0 and suite.testsFailed==0
 suite:finish()
 assert(passed,"Crafting Framework regression tests failed")

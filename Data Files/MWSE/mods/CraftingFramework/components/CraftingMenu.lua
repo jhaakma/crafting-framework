@@ -367,7 +367,11 @@ function CraftingMenu:createToolTooltip(toolReq)
                     nameText = string.format("%s (Not Equipped)", item.name)
                 end
             end
-            if itemCount > 0 and not toolReq:checkToolCondition(item) then
+            local nearbyCount = toolReq:getNearbyToolCount(item)
+            if nearbyCount > 0 then
+                nameText = string.format("%s (%G carried, %G nearby)", item.name, itemCount, nearbyCount)
+            end
+            if itemCount > 0 and nearbyCount == 0 and not toolReq:checkToolCondition(item) then
                 nameText = string.format("%s (Broken)", item.name)
             end
             local textLabel = block:createLabel{ text = nameText}

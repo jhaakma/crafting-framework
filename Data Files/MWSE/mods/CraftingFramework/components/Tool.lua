@@ -1,5 +1,6 @@
 local Util = require("CraftingFramework.util.Util")
 local log = Util.createLogger("Tool")
+local MaterialStorage = require("CraftingFramework.components.MaterialStorage")
 
 ---@class CraftingFramework.Tool.data
 ---@field id string **Required.**  This will be the unique identifier used internally by Crafting Framework to identify this `tool`.
@@ -106,6 +107,34 @@ function Tool:findUsable(equipped, count)
             if stack then return stack, data end
         end
     end
+end
+
+---Count accessible copies in the world for an explicitly registered item ID.
+---Inventory-stack predicates only apply to carried tools.
+function Tool:countNearby(item, stopAt)
+    local player = tes3.player
+    local playerCell = player and player.cell
+    local id = item.id:lower()
+    if not playerCell or not self.ids[id] then return 0 end
+
+    local count = 0
+    for _, cell in pairs(tes3.getActiveCells()) do
+        if cell == playerCell or not (playerCell.isInterior or cell.isInterior) then
+            for ref in cell:iterateReferences(item.objectType, false) do
+                if not ref.deleted and not ref.disabled and ref.cell == cell and ref.sceneNode
+                    and ref.baseObject.id:lower() == id
+                    and player.position:distance(ref.position) <= MaterialStorage.defaultSearchDistance
+                    and tes3.hasOwnershipAccess{ target = ref } then
+                    local data = item.maxCondition and ref.itemData
+                    if not data or data.condition == nil or data.condition > 0 then
+                        count = count + (ref.stackSize or 1)
+                        if stopAt and count >= stopAt then return count end
+                    end
+                end
+            end
+        end
+    end
+    return count
 end
 
 ---@param amount number
