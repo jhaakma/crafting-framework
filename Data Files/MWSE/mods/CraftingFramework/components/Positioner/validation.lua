@@ -21,8 +21,8 @@ function Validation.validateActiveReference(positioner, endPlacementCallback)
     end
 
     -- Stop if player takes the object
-    if positioner.active.deleted then
-        logger:debug("Active reference is deleted, ending placement")
+    if positioner.active.deleted or positioner.active.disabled then
+        logger:debug("Active reference is gone or disabled, ending placement")
         endPlacementCallback()
         return false
     end

@@ -38,6 +38,10 @@ end
 ---@param endPlacementCallback function
 function State.finalPlacement(positioner, endPlacementCallback)
     logger:debug("finalPlacement()")
+    if positioner.active.deleted or positioner.active.disabled then
+        endPlacementCallback()
+        return
+    end
     positioner.shadow_model.appCulled = true
     positioner.lastItemOri = positioner.active.orientation:copy()
 
@@ -70,6 +74,10 @@ local function applyPlacement(positioner, settings, cancel)
         positioner.active.position = positioner.itemInitialPos
         positioner.active.orientation = positioner.itemInitialOri
     else
+        if positioner.keepUpright then
+            local orientation = positioner.active.orientation
+            positioner.active.orientation = tes3vector3.new(0, 0, orientation.z)
+        end
         -- If align mode, drop to ground (but not if wall-aligned)
         -- Snap mode does not apply ground alignment
         if config.persistent.placementSetting == settings.align then
@@ -86,7 +94,8 @@ local function applyPlacement(positioner, settings, cancel)
                     nil, -- no maxVerticalDistance check on final drop
                     positioner.doFloat,
                     positioner.floatOffset,
-                    positioner.maxSteepness
+                    positioner.maxSteepness,
+                    positioner.keepUpright
                 )
             else
                 logger:debug("Skipping ground drop - object is wall-aligned")
@@ -109,7 +118,13 @@ function State.endPlacement(positioner, simulatePlacementCallback, cellChangedCa
     logger:debug("endPlacement()")
     local ref = positioner.active
     if not ref.deleted then
-        applyPlacement(positioner, settings, cancel)
+        -- A native pickup can leave a disabled reference valid for a frame.
+        -- Its original collision flag is ours to restore, but its scene is not.
+        if ref.disabled then
+            ref.hasNoCollision = positioner.initialNoCollision
+        else
+            applyPlacement(positioner, settings, cancel)
+        end
     end
     event.unregister("simulate", simulatePlacementCallback)
     event.unregister("cellChanged", cellChangedCallback)
@@ -124,6 +139,7 @@ function State.endPlacement(positioner, simulatePlacementCallback, cellChangedCa
     positioner.logicalOrientation = nil
     positioner.wasWallAligned = false
     positioner.canSnap = false
+    positioner.keepUpright = false
 
     local UI = require("CraftingFramework.components.Positioner.ui")
     UI.hideGuide(positioner)

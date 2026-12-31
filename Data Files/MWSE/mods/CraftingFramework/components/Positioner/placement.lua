@@ -306,8 +306,9 @@ end
 ---@param doFloat boolean?
 ---@param floatOffset number?
 ---@param maxSteepness number? Max angle in radians (default 50 degrees)
+---@param keepUpright boolean? Keep pitch and roll at zero while placing on the surface
 ---@return boolean success
-function Placement.applyGroundOrientation(ref, upAxis, maxVerticalDistance, doFloat, floatOffset, maxSteepness)
+function Placement.applyGroundOrientation(ref, upAxis, maxVerticalDistance, doFloat, floatOffset, maxSteepness, keepUpright)
     logger:trace("applyGroundOrientation: upAxis=%s, maxSteepness=%s", upAxis, maxSteepness)
 
     local topOffset = getTopOffset(ref, upAxis)
@@ -369,6 +370,8 @@ function Placement.applyGroundOrientation(ref, upAxis, maxVerticalDistance, doFl
     local newZ = result.intersection.z - bottomOffset
     ref.position = tes3vector3.new(ref.position.x, ref.position.y, newZ)
     logger:trace("applyGroundOrientation: positioned at z=%s (bottomOffset=%s)", newZ, bottomOffset)
+
+    if keepUpright then return true end
 
     -- Orient the object to terrain (only for Z-up, which is normal horizontal placement)
     -- Vertical objects (Y-up, etc.) don't tilt to terrain - they just get positioned

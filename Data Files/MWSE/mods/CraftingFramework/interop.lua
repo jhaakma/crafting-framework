@@ -123,6 +123,14 @@ function interop.getPositioningConfigForObject(id, reference)
     return PositioningConfig.getConfigForObject(id, reference)
 end
 
+---Resolve positioning configuration for an actual placement operation.
+---Runs reference-specific placement rules on a fresh configuration table.
+---@param reference tes3reference
+---@return CraftingFramework.PositioningConfig.data
+function interop.resolvePositioningConfig(reference)
+    return PositioningConfig.resolveForPlacement(reference)
+end
+
 --[[
     Activates the Positioner mechanic for the given reference
 ]]

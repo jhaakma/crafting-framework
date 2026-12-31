@@ -26,6 +26,7 @@ local m1 = tes3matrix33.new()
 ---@field handle Positioner.Handle|nil
 ---@field initialNoCollision boolean|nil
 ---@field initialMouseLookDisabled boolean|nil
+---@field keepUpright boolean Whether placement keeps pitch and roll at zero
 ---@field canSnap boolean Whether the active object can snap to other objects
 local Positioner = {
     maxReach = 100,
@@ -73,7 +74,13 @@ local function finalPlacement()
     State.finalPlacement(Positioner, endPlacement)
 end
 
+local function applyUprightLimit(orientation)
+    if not Positioner.keepUpright then return orientation end
+    return tes3vector3.new(0, 0, orientation.z)
+end
+
 local function setUpAxis(positioner, newUpAxis)
+    if positioner.keepUpright then return end
     if not positioner.active then
         positioner.upAxis = newUpAxis
         return
@@ -170,6 +177,7 @@ local function simulatePlacement()
             Positioner.logicalOrientation or Positioner.active.orientation
         )
 
+        snappedOri = applyUprightLimit(snappedOri)
         Positioner.logicalOrientation = snappedOri
 
         -- Apply snapped position and orientation
@@ -205,6 +213,7 @@ local function simulatePlacement()
         Positioner.pinToWall,
         config.persistent.placementSetting
     )
+    newOrientation = applyUprightLimit(newOrientation)
     logger:trace("Calculated new orientation: %s", newOrientation)
 
     Positioner.active.sceneNode.appCulled = false
@@ -242,12 +251,13 @@ local function simulatePlacement()
                 maxVerticalDistance,
                 Positioner.doFloat,
                 Positioner.floatOffset,
-                Positioner.maxSteepness
+                Positioner.maxSteepness,
+                Positioner.keepUpright
             )
 
             if not didApplyGroundOrientation then
                 -- Ground orientation failed, keep flat orientation
-                if Geometry.isZUp(Positioner.upAxis) then
+                if not Positioner.keepUpright and Geometry.isZUp(Positioner.upAxis) then
                     Positioner.active.orientation = tes3vector3.new(0, 0, Positioner.active.orientation.z)
                 end
             else
@@ -260,11 +270,12 @@ local function simulatePlacement()
     -- Always store only the Z rotation (yaw) for Z-up objects when in align mode
     -- Terrain tilt (X/Y) should be recalculated fresh each frame by applyGroundOrientation
     -- This prevents old terrain tilt from persisting when moving to new surfaces
-    if didApplyGroundOrientation and Geometry.isZUp(Positioner.upAxis) then
+    if didApplyGroundOrientation and not Positioner.keepUpright
+        and Geometry.isZUp(Positioner.upAxis) then
         -- For ground-oriented objects, preserve only the yaw, not terrain tilt
         Positioner.logicalOrientation = tes3vector3.new(0, 0, Positioner.active.orientation.z)
     elseif didApplyGroundOrientation then
-        -- For non-Z-up objects, keep full orientation
+        -- Preserve the full orientation for fixed-tilt and non-Z-up objects
         Positioner.logicalOrientation = Positioner.active.orientation:copy()
     else
         Positioner.logicalOrientation = newOrientation
@@ -345,10 +356,29 @@ Positioner.togglePlacement = function(e)
     local projectedDistance = (target.position - eye):dot(direction)
     Positioner.offset = eye + direction * projectedDistance - target.position
 
+    local posConfig = PositioningConfig.resolveForPlacement(target)
+
+    -- Helper to resolve config values, skipping only nil, not false
+    local function resolveConfig(...)
+        for i = 1, select('#', ...) do
+            local v = select(i, ...)
+            if v ~= nil then return v end
+        end
+        return nil
+    end
+
+    Positioner.maxSteepness = resolveConfig(e.maxSteepness, posConfig.maxSteepness)
+    if Positioner.maxSteepness == nil and target.baseObject.objectType == tes3.objectType.light then
+        Positioner.maxSteepness = 0
+    end
+    Positioner.keepUpright = Positioner.maxSteepness == 0
+
     -- Detect and preserve the current upAxis from the object's orientation
     -- This allows re-grabbing objects that were placed with non-Z-up orientations
+    local upAxisOrientation = Positioner.keepUpright and tes3vector3.new(0, 0, target.orientation.z)
+        or target.orientation
     local upAxisData = Geometry.calculateUpAxis(
-        target.orientation,
+        upAxisOrientation,
         Positioner.VERTICAL_MODE_THRESHOLD,
         Positioner.boundMin,
         Positioner.boundMax
@@ -385,29 +415,12 @@ Positioner.togglePlacement = function(e)
     Positioner.canSnap = Snapping.isSnappingEnabled(Positioner)
     logger:debug("togglePlacement: canSnap = %s", Positioner.canSnap)
 
-    local posConfig = PositioningConfig.getConfigForObject(target.baseObject.id, target)
-
-    -- Helper to resolve config values, skipping only nil, not false
-    local function resolveConfig(...)
-        for i = 1, select('#', ...) do
-            local v = select(i, ...)
-            if v ~= nil then return v end
-        end
-        return nil
-    end
-
     -- Resolve all positioning config in one place with proper priority
     Positioner.pinToWall = resolveConfig(e.pinToWall, posConfig.pinToWall, false)
     Positioner.blockToggle = resolveConfig(e.blockToggle, posConfig.blockPlacementSettingToggle, false)
     logger:debug("togglePlacement: blockToggle = %s", Positioner.blockToggle)
     Positioner.doFloat = resolveConfig(e.doFloat, posConfig.floats, false)
     Positioner.floatOffset = resolveConfig(e.floatOffset, posConfig.floatOffset, 0)
-    Positioner.maxSteepness = resolveConfig(e.maxSteepness, posConfig.maxSteepness)
-
-    -- Default maxSteepness to 0 for lights (they should stay flat)
-    if Positioner.maxSteepness == nil and target.baseObject.objectType == tes3.objectType.light then
-        Positioner.maxSteepness = 0
-    end
 
     -- Snap-capable objects default to snap mode. Stable placement is free/align.
     local placementSetting
@@ -495,7 +508,7 @@ event.register("initialized", onInitialized)
 ---@field blockToggle? boolean
 ---@field doFloat? boolean
 ---@field floatOffset? number
----@field maxSteepness? number
+---@field maxSteepness? number Zero places the object upright with no pitch or roll. Positive values cap terrain alignment angles in radians.
 
 ---@class Positioner.Handle
 ---@field endPlacement fun() Cancel the current placement operation

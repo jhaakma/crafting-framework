@@ -57,7 +57,7 @@ local config = require("CraftingFramework.config")
 ---@field soundType nil|CraftingFramework.Craftable.SoundType Determines the crafting sound used, using sounds from the framework or added by interop. These include: "fabric", "wood", "leather", "rope", "straw", "metal" and "carve."
 ---@field deconstructionSoundPath nil|string Provide a custom sound path that will be played when an craftable is deconstructed
 ---@field materialRecovery nil|number The percentage of materials used to craft the item that will be recovered. Overrides the default amount set in the Crafting Framework MCM
----@field maxSteepness nil|number **Positioning Config** The max angle a crafted object will be oriented to while repositioning. Consider using PositioningConfig.register() for better organization.
+---@field maxSteepness nil|number **Positioning Config** Zero places the object upright with no pitch or roll. Positive values cap terrain alignment angles in radians. See PositioningConfig.register().
 ---@field resultAmount nil|number The amount of the item to be crafted
 ---@field scale nil|number *Default*: `1.0`. The scale the item will be set to when placed.
 ---@field recoverEquipmentMaterials nil|boolean When set to true, and the craftable is an armor or weapon item, equipping it when it has 0 condition will destroy it and salvage its materials

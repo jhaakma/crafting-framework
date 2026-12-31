@@ -3,7 +3,7 @@ local logger = Util.createLogger("PositioningConfig")
 
 ---@class CraftingFramework.PositioningConfig.data
 ---@field id string **Required.** The id of the object this positioning config applies to
----@field maxSteepness nil|number The max angle a crafted object will be oriented to while repositioning
+---@field maxSteepness nil|number Zero places the object upright with no pitch or roll. Positive values cap terrain alignment angles in radians.
 ---@field placementSetting nil|CraftingFramework.Positioner.PlacementSetting **Default "default"** Determines the placement setting used by the positioner
 ---@field blockPlacementSettingToggle nil|boolean **Default false** If true, the placement setting toggle will be disabled
 ---@field pinToWall nil|boolean **Default false** If true, the object will be pinned to the wall when placed
@@ -83,14 +83,23 @@ function PositioningConfig.getConfigForObject(id, reference)
         floatOffset = config.floatOffset or 0,
     }
 
-    -- Check for reference-specific overrides
-    if reference and reference.data then
-        if reference.data.positionerMaxSteepness then
-            result.maxSteepness = reference.data.positionerMaxSteepness
-        end
+    -- Reading reference.data would allocate item data for an untouched object.
+    local instance = reference and reference.itemData
+    local data = instance and instance.data
+    if data and data.positionerMaxSteepness ~= nil then
+        result.maxSteepness = data.positionerMaxSteepness
     end
 
     return result
+end
+
+---Resolve a fresh configuration for a placement operation.
+---@param reference tes3reference
+---@return CraftingFramework.PositioningConfig.data
+function PositioningConfig.resolveForPlacement(reference)
+    local config = PositioningConfig.getConfigForObject(reference.baseObject.id, reference)
+    event.trigger("CraftingFramework:PositioningConfig", { reference = reference, config = config })
+    return config
 end
 
 return PositioningConfig

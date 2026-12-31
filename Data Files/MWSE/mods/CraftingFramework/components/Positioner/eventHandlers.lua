@@ -125,7 +125,8 @@ local ROTATEABLE_TYPES = {
 }
 
 function EventHandlers.canSwapUpAxis(positioner)
-    return positioner.active and ROTATEABLE_TYPES[positioner.active.baseObject.objectType] == true
+    return positioner.active and not positioner.keepUpright
+        and ROTATEABLE_TYPES[positioner.active.baseObject.objectType] == true
 end
 
 ---Create event handler for swapping mesh up axis
@@ -137,7 +138,8 @@ function EventHandlers.createSwapUpAxisHandler(positioner, UpAxis)
         if positioner.active then
             if e.keyCode == config.mcm.keybindSwapUpAxis.keyCode then
                 if not EventHandlers.canSwapUpAxis(positioner) then
-                    tes3.messageBox{ message = "This item cannot be rotated." }
+                    tes3.messageBox{ message = positioner.keepUpright
+                        and "This item must stay upright." or "This item cannot be rotated." }
                     return
                 end
                 -- Toggle between Z-up and Y-up

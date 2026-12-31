@@ -104,7 +104,7 @@ local function fixture(showGuide)
     modules.CraftingFramework = { Positioner = positioner }
     env.require("CraftingFramework.components.Positioner.keyPressEventHandler")
     event.trigger("initialized")
-    local f = { positioner = positioner, tes3 = tes3, event = event, require = env.require, labels = labels }
+    local f = { positioner = positioner, tes3 = tes3, event = event, require = env.require, labels = labels, env = env }
     function f.frame()
         local due = pending
         pending = {}
@@ -118,9 +118,11 @@ local function fixture(showGuide)
     end
     function f.ref(kind)
         local obj = { id = "prop", objectType = kind or "miscItem", boundingBox = { min = zero, max = zero } }
+        local data = { crafted = true }
         return {
             object = obj, baseObject = obj, scale = 1, orientation = zero, position = zero,
-            sceneNode = {}, data = { crafted = true }, supportsLuaData = true, disable = noop, enable = noop,
+            sceneNode = { getObjectByName = noop }, data = data, itemData = { data = data },
+            supportsLuaData = true, disable = noop, enable = noop,
             hasNoCollision = false, cell = { isInterior = true, iterateReferences = function() return noop end },
         }
     end
@@ -533,6 +535,236 @@ suite:test("Forced resets skip ground alignment after restoring original placeme
         suite:expect(ref.position).toBe(original)
         suite:expect(f.positioner.active).toBe(nil)
     end
+end)
+
+local function tiltPlacementFixture(showGuide)
+    local f = fixture(showGuide)
+    local v
+    local mt = { __index = {} }
+    function v(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, mt) end
+    mt.__add = function(a, b) return v(a.x + b.x, a.y + b.y, a.z + b.z) end
+    mt.__sub = function(a, b) return v(a.x - b.x, a.y - b.y, a.z - b.z) end
+    mt.__mul = function(a, k) return v(a.x * k, a.y * k, a.z * k) end
+    function mt.__index:copy() return v(self.x, self.y, self.z) end
+    function mt.__index:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end
+    function mt.__index:length() return math.sqrt(self:dot(self)) end
+    function mt.__index:distance(b) return (self - b):length() end
+    function mt.__index:normalized() return self * (1 / self:length()) end
+    function mt.__index:normalize()
+        local out = self:normalized()
+        self.x, self.y, self.z = out.x, out.y, out.z
+    end
+    function mt.__index:cross(b) return v(self.y*b.z-self.z*b.y, self.z*b.x-self.x*b.z, self.x*b.y-self.y*b.x) end
+    f.env.tes3vector3.new = v
+    f.env.tes3matrix33.new = function()
+        return { toRotation = noop, toEulerXYZ = function() return v(0.4, -0.3, 0) end }
+    end
+    f.env.math = setmetatable({ clamp = function(value, low, high) return math.max(low, math.min(value, high)) end },
+        { __index = math })
+    f.tes3.player.orientation = v()
+    f.tes3.getPlayerEyePosition = function() return v() end
+    f.tes3.getPlayerEyeVector = function() return v(0, 1, 0) end
+    f.tes3.worldController.armCamera.cameraRoot.worldTransform.rotation = {
+        transpose = function()
+            return setmetatable({}, { __mul = function(_, value) return value end })
+        end,
+    }
+    f.v = v
+
+    local ref = f.ref()
+    ref.position, ref.orientation, ref.scale = v(0, 20, 5), v(0.2, -0.1, 0.3), 2
+    ref.object.boundingBox = { min = v(-2, -2, -2), max = v(2, 2, 3) }
+    local config = f.require("CraftingFramework.components.PositioningConfig")
+    f.env.table = setmetatable({ copy = deepcopy }, { __index = table })
+    ref.baseObject.id = "registered-platform"
+    config.register{ id = ref.baseObject.id, maxSteepness = 0 }
+    f.lockedRef = ref
+    return f
+end
+
+suite:test("A registered zero limit disables up-axis changes while allowing yaw and movement", function()
+    local f = tiltPlacementFixture(true)
+    local ref = f.lockedRef
+    local positioner, config = f.positioner, f.positioner.config
+    assert(positioner.startPositioning{ target = ref, placementSetting = "free" })
+    suite:expect(f.labels["Swap Up Axis"]).toBe(nil)
+    f.event.trigger("keyDown", { keyCode = config.mcm.keybindSwapUpAxis.keyCode })
+    positioner.setUpAxis(1)
+    suite:expect(ref.orientation.x).toBe(0.2)
+    suite:expect(ref.orientation.y).toBe(-0.1)
+    suite:expect(positioner.upAxis).toBe(0)
+
+    f.tes3.worldController.inputController.mouseState = { x = 10 }
+    f.event.trigger("keyDown", { keyCode = config.mcm.keybindRotate.keyCode })
+    local originalY = ref.position.y
+    f.event.trigger("mouseWheel", { delta = 5 })
+    f.event.trigger("simulate")
+    assert(ref.position.y ~= originalY)
+    assert(math.abs(ref.orientation.z - 0.45) < 1e-9)
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+    suite:expect(ref.scale).toBe(2)
+    f.event.trigger("keyUp", { keyCode = config.mcm.keybindRotate.keyCode })
+    positioner.endPlacement(false)
+
+    local noMesh = f.ref()
+    noMesh.baseObject.id = "unconfigured"
+    assert(positioner.startPositioning{ target = noMesh, placementSetting = "free" })
+    f.event.trigger("keyDown", { keyCode = config.mcm.keybindSwapUpAxis.keyCode })
+    suite:expect(positioner.upAxis).toBe(1)
+end)
+
+suite:test("A zero-limit object follows a slope vertically without copying its pitch or roll", function()
+    local f = tiltPlacementFixture()
+    local ref, positioner = f.lockedRef, f.positioner
+    f.tes3.rayTest = function(e)
+        if e.direction.z ~= -1 then return end
+        return { intersection = f.v(0, 20, 0), normal = f.v(0, 0.6, 0.8) }
+    end
+    assert(positioner.startPositioning{ target = ref, placementSetting = "align" })
+    f.event.trigger("simulate")
+    suite:expect(ref.position.z).toBe(4)
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+    ref.position.z = 10
+    positioner.endPlacement(false)
+    suite:expect(ref.position.z).toBe(4)
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+    suite:expect(ref.orientation.z).toBe(0.3)
+end)
+
+suite:test("Wall and snap placement stay upright and cancellation restores its pose", function()
+    local f = tiltPlacementFixture()
+    local ref, positioner = f.lockedRef, f.positioner
+    ref.orientation.x = 1.1
+    local originalPosition, originalOrientation = ref.position:copy(), ref.orientation:copy()
+    local snapping = f.require("CraftingFramework.components.Positioner.snapping")
+    snapping.isSnappingEnabled = function() return true end
+    snapping.findSnapTarget = function() return {} end
+    snapping.applySnap = function() return f.v(1, 2, 3), f.v(0.8, -0.6, 1.2) end
+    local placement = f.require("CraftingFramework.components.Positioner.placement")
+    local calculate = placement.calculatePlacement
+    placement.calculatePlacement = function(...)
+        local result = calculate(...)
+        result.didHitWall = true
+        result.wallNormal = f.v(-0.8, -0.4, 0.2)
+        return result
+    end
+
+    local handle = assert(positioner.startPositioning{ target = ref, placementSetting = "align" })
+    f.event.trigger("simulate")
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+    assert(math.abs(ref.orientation.z - math.atan2(0.8, 0.4)) < 1e-9)
+
+    f.event.trigger("keyDown", { keyCode = positioner.config.mcm.keybindModeCycle.keyCode })
+    f.event.trigger("simulate")
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+    suite:expect(ref.orientation.z).toBe(1.2)
+    suite:expect(ref.position.z).toBe(3)
+    handle.endPlacement()
+    suite:expect(ref.position:distance(originalPosition)).toBe(0)
+    suite:expect(ref.orientation:distance(originalOrientation)).toBe(0)
+end)
+
+suite:test("A picked-up reference still valid but disabled never moves or re-enables when placement ends", function()
+    for _, finish in ipairs({ "simulate", "activate", "cancel" }) do
+        local f = fixture()
+        local ref = f.start()
+        local ending, enables, disables = 0, 0, 0
+        local moved = {}
+        ref.position = moved
+        ref.disable = function() disables = disables + 1 end
+        ref.enable = function() enables = enables + 1 ref.disabled = false end
+        f.event.register("CraftingFramework:EndPlacement", function(e)
+            assert(e.reference == ref)
+            ending = ending + 1
+        end)
+        ref.disabled = true
+        if finish == "simulate" then
+            f.event.trigger("simulate")
+        elseif finish == "activate" then
+            f.event.trigger("keyDown", { keyCode = 57 })
+        else
+            f.positioner.handle.endPlacement()
+        end
+        suite:expect(f.positioner.active).toBe(nil)
+        suite:expect(ref.position).toBe(moved)
+        suite:expect(ending).toBe(1)
+        suite:expect(enables + disables).toBe(0)
+        suite:expect(ref.disabled).toBe(true)
+        suite:expect(ref.hasNoCollision).toBe(false)
+    end
+end)
+
+suite:test("Per-reference positioning config does not change registered defaults", function()
+    local f = tiltPlacementFixture()
+    local ref = f.lockedRef
+    ref.baseObject.id = "dynamic-tilt"
+    local config = f.require("CraftingFramework.components.PositioningConfig")
+    config.register{ id = ref.baseObject.id, maxSteepness = 0.2 }
+    local calls = 0
+    f.event.register("CraftingFramework:PositioningConfig", function(e)
+        calls = calls + 1
+        if e.reference == ref then e.config.maxSteepness = 0 end
+    end)
+    local untouched = setmetatable({}, {
+        __index = function(_, key)
+            assert(key ~= "data", "Query allocated item data on an untouched reference")
+        end,
+    })
+    suite:expect(config.getConfigForObject(ref.baseObject.id, untouched).maxSteepness).toBe(0.2)
+    suite:expect(config.getConfigForObject(ref.baseObject.id, ref).maxSteepness).toBe(0.2)
+    suite:expect(calls).toBe(0)
+    assert(f.positioner.startPositioning{ target = ref, placementSetting = "free" })
+    suite:expect(calls).toBe(1)
+    suite:expect(f.positioner.keepUpright).toBe(true)
+    suite:expect(f.positioner.maxSteepness).toBe(0)
+    f.positioner.endPlacement(false)
+    assert(f.positioner.startPositioning{ target = ref, placementSetting = "free", maxSteepness = 0.1 })
+    suite:expect(f.positioner.keepUpright).toBe(false)
+    suite:expect(calls).toBe(2)
+    f.positioner.endPlacement(false)
+    local other = f.ref()
+    other.baseObject.id = ref.baseObject.id
+    suite:expect(config.getConfigForObject(other.baseObject.id, other).maxSteepness).toBe(0.2)
+end)
+
+suite:test("Lights default to zero allowed tilt", function()
+    local f = tiltPlacementFixture()
+    local ref, positioner = f.lockedRef, f.positioner
+    ref.baseObject.id = "unconfigured-light"
+    ref.baseObject.objectType = f.tes3.objectType.light
+    assert(positioner.startPositioning{ target = ref, placementSetting = "free" })
+    f.event.trigger("simulate")
+    suite:expect(positioner.maxSteepness).toBe(0)
+    suite:expect(ref.orientation.x).toBe(0)
+    suite:expect(ref.orientation.y).toBe(0)
+end)
+
+suite:test("A positive limit still clamps ground alignment and permits snapping to a tilted target", function()
+    local f = tiltPlacementFixture()
+    local ref, positioner = f.lockedRef, f.positioner
+    f.tes3.rayTest = function(e)
+        if e.direction.z ~= -1 then return end
+        return { intersection = f.v(0, 20, 0), normal = f.v(0, 0.6, 0.8) }
+    end
+    local snapping = f.require("CraftingFramework.components.Positioner.snapping")
+    snapping.isSnappingEnabled = function() return true end
+    assert(positioner.startPositioning{ target = ref, placementSetting = "align", maxSteepness = 0.25 })
+    f.event.trigger("simulate")
+    suite:expect(ref.orientation.x).toBe(0.25)
+    suite:expect(ref.orientation.y).toBe(-0.25)
+
+    snapping.findSnapTarget = function() return {} end
+    snapping.applySnap = function() return f.v(1, 2, 3), f.v(0.8, -0.6, 1.2) end
+    f.event.trigger("keyDown", { keyCode = positioner.config.mcm.keybindModeCycle.keyCode })
+    f.event.trigger("simulate")
+    suite:expect(ref.orientation.x).toBe(0.8)
+    suite:expect(ref.orientation.y).toBe(-0.6)
+    suite:expect(ref.orientation.z).toBe(1.2)
 end)
 
 local passed = suite.totalTests > 0 and suite.testsFailed == 0
