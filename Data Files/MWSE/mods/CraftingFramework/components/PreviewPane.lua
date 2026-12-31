@@ -1,4 +1,5 @@
 local Util = require("CraftingFramework.util.Util")
+local PreviewCamera = require("CraftingFramework.components.PreviewCamera")
 local log = Util.createLogger("PreviewPane")
 
 ---@class CraftingFramework.PreviewPane.config
@@ -37,6 +38,81 @@ local uiids = {
 
 local m1 = tes3matrix33.new()
 local m2 = tes3matrix33.new()
+local previewPlaceholder
+
+local function setPreviewProperties(node)
+    local vertexColorProperty = niVertexColorProperty.new()
+    vertexColorProperty.source = 2
+    node:attachProperty(vertexColorProperty)
+
+    local zBufferProperty = niZBufferProperty.new()
+    zBufferProperty:setFlag(true, 0)
+    zBufferProperty:setFlag(true, 1)
+    node:attachProperty(zBufferProperty)
+end
+
+local function getOrientation(axis)
+    if axis == 'x' or axis == '-x' then
+        local sign = axis == 'x' and 1 or -1
+        m1:toRotationZ(math.rad(-15 * sign))
+        m2:toRotationY(math.rad(90 * sign))
+    elseif axis == 'y' or axis == '-y' then
+        local sign = axis == 'y' and 1 or -1
+        m1:toRotationZ(math.rad(-15 * sign))
+        m2:toRotationX(math.rad(-90 * sign))
+    else
+        m1:toRotationX(math.rad(axis == '-z' and 15 or -15))
+        m2:toIdentity()
+    end
+    return m1 * m2
+end
+
+local function findImageShape(image)
+    for node in Util.traverseRoots{ image.sceneNode } do
+        local property = node.texturingProperty
+        if property and property.baseMap and node:isOfType(tes3.niType.NiTriShape) then
+            return node, property.baseMap
+        end
+    end
+end
+
+local function updateImageSurface(preview, projection)
+    local shape, map = findImageShape(preview.image)
+    if not shape then return false end
+
+    if shape ~= preview.imageShape or shape.data ~= preview.imageData then
+        preview.imageShape = shape
+        preview.originalImageData = shape.data
+        preview.imageData = shape.data:copy()
+        shape.data = preview.imageData
+    end
+    local texturing = shape.texturingProperty
+    local replace = ni.texturingPropertyApplyMode.replace
+    if map.texture ~= preview.texture or texturing.applyMode ~= replace then
+        map.texture = preview.texture
+        texturing.applyMode = replace
+        shape:updateProperties()
+    end
+
+    -- Native layout can rewrite UVs on the same geometry object, so compare
+    -- the actual coordinates rather than caching the last projection alone.
+    local original = preview.originalImageData.texCoords
+    local texCoords = preview.imageData.texCoords
+    local changed = false
+    for i, uv in ipairs(original) do
+        local u = projection.left + uv.x * (projection.right - projection.left)
+        local v = projection.top + uv.y * (projection.bottom - projection.top)
+        local current = texCoords[i]
+        if math.abs(current.x - u) > 0.0001 or math.abs(current.y - v) > 0.0001 then
+            texCoords[i] = tes3vector2.new(u, v)
+            changed = true
+        end
+    end
+    if changed then
+        preview.imageData:markAsChanged()
+    end
+    return true
+end
 
 ---Create a new PreviewPane instance
 ---@param config CraftingFramework.PreviewPane.config
@@ -137,6 +213,231 @@ function PreviewPane:updatePreviewImage(imagePath)
     end)
 end
 
+function PreviewPane:drawOffscreenPreview()
+    local preview = self.offscreenPreview
+    local projection = PreviewCamera.getProjection(self.width, self.height)
+    if not projection then return false, "Offscreen camera unavailable" end
+    local element = self.nifElement
+    local node = element and element.sceneNode
+    if not node or node ~= preview.scene or not node.parent then
+        return false, "Native preview scene unavailable"
+    end
+
+    preview.backingNode.appCulled = true
+    local parent = node.parent
+    local inverse, invertible = parent.worldTransform:copy():invert()
+    if not invertible then return false, "Native preview parent transform is singular" end
+    local original = tes3transform.new(node.rotation:copy(), node.translation:copy(), node.scale)
+    local unitsPerPixel = projection.unitsPerPixel
+    local sphereRadius = math.abs(original.scale) * unitsPerPixel * preview.radius
+    local position = original.translation - preview.anchor
+    position.z = position.z + preview.height
+    local maxDepthOffset = projection.radiusLimit / 4
+    local depthOffset = math.max(-maxDepthOffset, math.min(maxDepthOffset, position.y * unitsPerPixel))
+    position.y = depthOffset / unitsPerPixel
+    local drawDepth = projection.distance + depthOffset
+    local perspectiveFit = 1 / math.sqrt(1 + (sphereRadius / drawDepth) ^ 2)
+    local safeRadius = math.min(projection.radiusLimit,
+        (drawDepth - projection.near) * 0.9, (projection.backdropDistance - drawDepth) * 0.9)
+    local fit = math.min(perspectiveFit, safeRadius / math.max(sphereRadius, 0.00001))
+    local rotation = projection.rotation * original.rotation
+    local translation = projection.center + projection.rotation * position * unitsPerPixel
+    local transform = tes3transform.new(rotation, translation, original.scale * unitsPerPixel * fit)
+
+    local stage = preview.backdropStage
+    stage.translation = projection.center
+    stage.rotation = projection.rotation
+    local backdropFit = preview.backdropFit
+    if not backdropFit or backdropFit.distance ~= projection.distance
+        or backdropFit.backdropDistance ~= projection.backdropDistance
+        or backdropFit.halfWidth ~= projection.halfWidth or backdropFit.halfHeight ~= projection.halfHeight then
+        PreviewCamera.fitBackdrop(preview.backdrop, projection)
+        preview.backdropFit = projection
+    end
+    stage:update()
+
+    local light = preview.light
+    light.translation = projection.center + projection.rotation * tes3vector3.new(-25, -50, 55)
+    light:update()
+    local lit = false
+    local ok, drawn, reason = pcall(function()
+        node:copyTransforms(inverse * transform)
+        lit = true
+        light:attachAffectedNode(node)
+        node:updateEffects()
+        node:update()
+        return PreviewCamera.draw(projection, stage, preview.texture, node)
+    end)
+
+    -- Restore each part of the live model independently. A lighting error
+    -- must not prevent restoring the node's UI transform or updating its tree.
+    local cleanupError
+    local function restore(name, action)
+        local restored, err = pcall(action)
+        if not restored then
+            local message = name .. ": " .. tostring(err)
+            cleanupError = cleanupError and (cleanupError .. " | " .. message) or message
+        end
+        return restored
+    end
+    local lightRestored = true
+    if lit then
+        lightRestored = restore("detach preview light", function() light:detachAffectedNode(node) end)
+        if not lightRestored then
+            local removed = restore("detach model effect", function() node:detachEffect(light) end)
+            local disabled = restore("disable preview light", function() light.enabled = false end)
+            lightRestored = removed or disabled
+        end
+    end
+    local transformRestored = restore("restore model transform", function() node:copyTransforms(original) end)
+    if not transformRestored then
+        local rotationRestored = restore("restore model rotation", function() node.rotation = original.rotation end)
+        local translationRestored = restore("restore model translation", function() node.translation = original.translation end)
+        local scaleRestored = restore("restore model scale", function() node.scale = original.scale end)
+        transformRestored = rotationRestored and translationRestored and scaleRestored
+    end
+    local effectsUpdated = restore("update restored effects", function() node:updateEffects() end)
+    local transformUpdated = restore("update restored model", function() node:update() end)
+    preview.nativeSafe = lightRestored and transformRestored and effectsUpdated and transformUpdated
+    if cleanupError then return false, cleanupError end
+    if not ok then return false, drawn end
+    if not drawn then return false, reason end
+    if not updateImageSurface(preview, projection) then return false, "Preview image geometry unavailable" end
+    preview.projection = projection
+    return true
+end
+
+function PreviewPane:registerOffscreenScrollSync()
+    local menu = self.parentElement:getTopLevelMenu()
+    local sync
+    sync = function(e)
+        if e.property ~= tes3.uiProperty.scrollUp and e.property ~= tes3.uiProperty.scrollDown then return end
+        local preview = self.offscreenPreview
+        if self.offscreenScrollSync ~= sync or not preview or not e.source or e.source:getTopLevelMenu() ~= menu then return end
+        -- The scroll widget can lay out the menu again after enterFrame.
+        -- Reapply only UI presentation; the render target already holds this frame.
+        preview.backingNode.appCulled = true
+        updateImageSurface(preview, preview.projection)
+    end
+    event.register("uiEvent", sync)
+    self.offscreenScrollSync = sync
+end
+
+function PreviewPane:unregisterOffscreenScrollSync()
+    local sync = self.offscreenScrollSync
+    self.offscreenScrollSync = nil
+    if sync then
+        local ok, err = pcall(event.unregister, "uiEvent", sync)
+        if not ok then log:warn("Could not unregister preview scroll sync: %s", err) end
+    end
+end
+
+function PreviewPane:createOffscreenPreview(subject, data)
+    local projection = PreviewCamera.getProjection(self.width, self.height)
+    if not projection then return false end
+
+    -- The backing suppresses drawing in the main UI scene. The model element
+    -- stays a real createNif child and its own appCull state remains public.
+    local backing = assert(self.previewBlock:createNif{ id = "PreviewPane_ModelBacking",
+        path = "craftingFramework\\empty.nif" })
+    self.offscreenBacking = backing
+    local element = assert(backing:createNif{ id = uiids.nif, path = "craftingFramework\\empty.nif" })
+    self.parentElement:getTopLevelMenu():updateLayout()
+    local backingNode = assert(backing.sceneNode, "Native preview backing unavailable")
+    local node = assert(element.sceneNode, "Native preview model unavailable")
+    local ancestor = node.parent
+    while ancestor and ancestor ~= backingNode do ancestor = ancestor.parent end
+    assert(ancestor == backingNode, "Preview model escaped its native backing")
+    backingNode.appCulled = true
+
+    local model = niNode.new()
+    node:attachChild(model)
+    model:attachChild(subject)
+    Util.removeLight(model)
+    self:removeCollision(model)
+    model:update()
+    local bounds = model:createBoundingBox{ observeAppCullFlag = true, onlyActiveChildren = true, accurateSkinned = true }
+    local size = bounds.max - bounds.min
+    local center = (bounds.min + bounds.max) * 0.5
+    local radius = math.max(size:length() / 2, 0.001)
+    model.translation = center * -1
+    node.scale = math.min(self.width, self.height) * 0.8 / (2 * radius) * (data.previewScale or 1)
+    node.rotation = getOrientation(self.rotationAxis)
+    setPreviewProperties(node)
+    node:updateProperties()
+
+    local light = niPointLight.new()
+    light.ambient = tes3vector3.new(0.62, 0.62, 0.62)
+    light.diffuse = tes3vector3.new(1, 1, 1)
+    light:setAttenuationForRadius(400)
+
+    self.previewTexture = self.previewTexture or PreviewCamera.createTexture(self.width, self.height, projection)
+    assert(self.previewTexture, "Preview texture unavailable")
+    if not previewPlaceholder then
+        local pixels = niPixelData.new(2, 2)
+        pixels:fill{ 0, 0, 0, 0 }
+        previewPlaceholder = pixels:createSourceTexture()
+    end
+
+    local image = self.previewBlock:createBlock{ id = uiids.previewImage }
+    image.texture = previewPlaceholder
+    image.color = { 1, 1, 1 }
+    image.width, image.height = self.width, self.height
+    image.absolutePosAlignX, image.absolutePosAlignY = 0, 0
+    image.scaleMode = true
+    self.parentElement:getTopLevelMenu():updateLayout()
+
+    local imageShape = assert(findImageShape(image), "Preview image geometry unavailable")
+    local backdrop = PreviewCamera.createBackdrop(imageShape.texturingProperty)
+    local backdropStage = niNode.new()
+    backdropStage:attachChild(backdrop)
+    backdropStage:updateProperties()
+
+    self.nifElement = element
+    self.offscreenPreview = {
+        scene = node,
+        backingNode = backingNode,
+        anchor = node.translation:copy(),
+        backdropStage = backdropStage,
+        backdrop = backdrop,
+        light = light,
+        image = image,
+        texture = self.previewTexture,
+        height = self.yOffset - self.height / 2 + (data.previewHeight or 0),
+        radius = radius,
+    }
+    local ok, err = self:drawOffscreenPreview()
+    assert(ok, err)
+    self:registerOffscreenScrollSync()
+    return true
+end
+
+function PreviewPane:restoreNativePreview()
+    self:unregisterOffscreenScrollSync()
+    local preview = self.offscreenPreview
+    self.offscreenPreview = nil
+    self.previewTexture = nil
+    self.offscreenUnavailable = true
+    local imageRemoved, removeError = pcall(function() preview.image:destroy() end)
+    if not imageRemoved then
+        pcall(function() preview.image.visible = false end)
+        log:warn("Could not remove the failed preview image: %s", removeError)
+    end
+    if preview.nativeSafe == false then
+        -- Keep a model whose native state could not be restored hidden. The
+        -- next selection uses the published preview path with a fresh mesh.
+        self.nifElement = nil
+        self:stopRotation()
+        return
+    end
+    preview.backingNode.appCulled = false
+    local node = preview.scene
+    local translation = node.translation:copy()
+    translation.z = translation.z + preview.height
+    node.translation = translation
+    node:update()
+end
+
 ---Update the preview with a 3D mesh
 ---@param data CraftingFramework.PreviewPane.PreviewData
 function PreviewPane:updatePreviewMesh(data)
@@ -156,13 +457,6 @@ function PreviewPane:updatePreviewMesh(data)
     -- Update parent layouts to ensure proper positioning before creating the nif
     self.parentElement:getTopLevelMenu():updateLayout()
 
-
-    local nif = self.previewBlock:createNif{ id = uiids.nif, path = "craftingFramework\\empty.nif"}
-    if not nif then
-        log:error("No nif found")
-        return
-    end
-    self.nifElement = nif
 
     local mesh = data.previewMesh or (item and item.mesh)
     if not mesh then
@@ -193,6 +487,34 @@ function PreviewPane:updatePreviewMesh(data)
         return
     end
 
+    self.rotationAxis = self:getRotationAxis(item, data.rotationAxis, isSheathMesh)
+    if not self.offscreenUnavailable then
+        local ok, ready = pcall(self.createOffscreenPreview, self, childNif, data)
+        if ok and ready then
+            self:startRotation()
+            return
+        end
+        if not ok then
+            log:warn("Offscreen preview unavailable: %s", ready)
+            self.offscreenUnavailable = true
+            self.offscreenPreview = nil
+            self.previewTexture = nil
+            if childNif.parent then childNif.parent:detachChild(childNif) end
+            if self.offscreenBacking then self.offscreenBacking:destroy() end
+            self.offscreenBacking = nil
+            self.nifElement = nil
+            local image = self.previewBlock:findChild(uiids.previewImage)
+            if image then image:destroy() end
+        end
+    end
+
+    local nif = self.previewBlock:createNif{ id = uiids.nif, path = "craftingFramework\\empty.nif"}
+    if not nif then
+        log:error("No nif found")
+        return
+    end
+    self.nifElement = nif
+
     --Update the layout so the sceneNode becomes available
     self.previewBlock:updateLayout()
     local node = nif.sceneNode ---@type niNode
@@ -217,63 +539,22 @@ function PreviewPane:updatePreviewMesh(data)
     local targetHeight = smallestDimension * 0.8
     node.scale = targetHeight / math.max(maxDimension, 0.001) * (data.previewScale or 1)
 
-    do --add properties
-        ---@diagnostic disable-next-line: undefined-field
-        local vertexColorProperty = niVertexColorProperty.new()
-        vertexColorProperty.name = "vcol yo"
-        vertexColorProperty.source = 2
-        node:attachProperty(vertexColorProperty)
-
-        ---@diagnostic disable-next-line: undefined-global
-        local zBufferProperty = niZBufferProperty.new()
-        zBufferProperty.name = "zbuf yo"
-        zBufferProperty:setFlag(true, 0)
-        zBufferProperty:setFlag(true, 1)
-        node:attachProperty(zBufferProperty)
-    end
+    setPreviewProperties(node)
 
     do --Apply rotation and positioning
-        self.rotationAxis = self:getRotationAxis(item, data.rotationAxis, isSheathMesh)
-
         -- Calculate offset to center the mesh vertically
         -- The offset needs to account for where the mesh's origin is relative to its bounding box
         local verticalCenter = 0
         local offset = 0
 
-        if self.rotationAxis == 'x' then
-            m1:toRotationZ(math.rad(-15))
-            -- Center the mesh: calculate midpoint of bounding box
+        if self.rotationAxis == 'x' or self.rotationAxis == '-x' then
             verticalCenter = (bb.min.x + bb.max.x) / 2
-            -- Offset to center it in view, scaled by node scale
-            offset = -verticalCenter * node.scale
-            m2:toRotationY(math.rad(90))
-        elseif self.rotationAxis == 'y' then
-            m1:toRotationZ(math.rad(-15))
+        elseif self.rotationAxis == 'y' or self.rotationAxis == '-y' then
             verticalCenter = (bb.min.y + bb.max.y) / 2
-            offset = -verticalCenter * node.scale
-            m2:toRotationX(math.rad(270))
-        elseif self.rotationAxis == 'z' then
-            m1:toRotationX(math.rad(-15))
+        else
             verticalCenter = (bb.min.z + bb.max.z) / 2
-            offset = -verticalCenter * node.scale
-            m2:toIdentity()
-        --Vertically flipped
-        elseif self.rotationAxis == '-x' then
-            m1:toRotationZ(math.rad(15))
-            verticalCenter = (bb.min.x + bb.max.x) / 2
-            offset = -verticalCenter * node.scale
-            m2:toRotationY(math.rad(-90))
-        elseif self.rotationAxis == '-y' then
-            m1:toRotationZ(math.rad(15))
-            verticalCenter = (bb.min.y + bb.max.y) / 2
-            offset = -verticalCenter * node.scale
-            m2:toRotationX(math.rad(90))
-        elseif self.rotationAxis == '-z' then
-            m1:toRotationX(math.rad(15))
-            verticalCenter = (bb.min.z + bb.max.z) / 2
-            offset = -verticalCenter * node.scale
-            m2:toIdentity()
         end
+        offset = -verticalCenter * node.scale
 
         -- Pull the mesh toward the camera to make it visible
         -- Scale this by the preview pane size for consistency
@@ -284,7 +565,7 @@ function PreviewPane:updatePreviewMesh(data)
             node.translation.y,
             node.translation.z + offset
         )
-        node.rotation = node.rotation * m1:copy() * m2:copy()
+        node.rotation = node.rotation * getOrientation(self.rotationAxis)
         -- Apply previewHeight via childOffsetY, which actually affects screen position
         self.previewBlock.childOffsetY = (self.yOffset - self.height) + (data.previewHeight or 0)
     end
@@ -308,7 +589,7 @@ function PreviewPane:updatePreview(data)
 
     if not data or (not data.previewImage and not data.previewMesh and not data.item) then
         log:debug("No preview data, hiding preview pane")
-        self:stopRotation()
+        self:clearPreview()
         if self.previewBorder then
             self.previewBorder.visible = false
         end
@@ -320,8 +601,7 @@ function PreviewPane:updatePreview(data)
     end
 
     -- Stop rotation before destroying children (in case we're switching from mesh to image)
-    self:stopRotation()
-    self.previewBlock:destroyChildren()
+    self:clearPreview()
 
     if data.previewImage then
         self:updatePreviewImage(data.previewImage)
@@ -352,6 +632,9 @@ function PreviewPane:create()
 
     self.previewBorder = previewBorder
     self.previewBlock = previewBlock
+    previewBorder:registerBefore("destroy", function()
+        self:releaseBorder(previewBorder)
+    end)
 
     return previewBorder
 end
@@ -374,7 +657,16 @@ function PreviewPane:rotate(delta)
         end
 
         node.rotation = node.rotation * m2
-        node:update()
+        if self.offscreenPreview then
+            local ok, drawn, err = pcall(self.drawOffscreenPreview, self)
+            if not ok or not drawn then
+                log:warn("Could not refresh offscreen preview: %s", ok and err or drawn)
+                self:restoreNativePreview()
+                if not self.nifElement then self:stopRotation() end
+            end
+        else
+            node:update()
+        end
     end
 end
 
@@ -383,26 +675,31 @@ function PreviewPane:startRotation()
     -- Stop any existing rotation
     self:stopRotation()
 
-    -- Create and store the callback
-    self.rotationCallback = function(e)
-        self:rotate(e.delta)
+    local rotate
+    rotate = function(e)
+        if self.rotationCallback == rotate then self:rotate(e.delta) end
     end
-
-    -- Register new rotation event
-    event.register("enterFrame", self.rotationCallback)
-
-    self.unregisterOnLoad = function()
-        self:stopRotation()
+    local onLoad = function()
+        if self.rotationCallback == rotate then self:stopRotation() end
     end
-    event.register("load", self.unregisterOnLoad)
+    self.rotationCallback = rotate
+    self.unregisterOnLoad = onLoad
+    event.register("enterFrame", rotate)
+    event.register("load", onLoad)
 end
 
----Stop the rotation animation
+---Stop rotation and make even a callback already queued for dispatch inert.
 function PreviewPane:stopRotation()
-    if self.rotationCallback then
-        event.unregister("enterFrame", self.rotationCallback)
-        event.unregister("load", self.unregisterOnLoad)
-        self.rotationCallback = nil
+    local rotate, onLoad = self.rotationCallback, self.unregisterOnLoad
+    self.rotationCallback = nil
+    self.unregisterOnLoad = nil
+    if rotate then
+        local ok, err = pcall(event.unregister, "enterFrame", rotate)
+        if not ok then log:warn("Could not unregister preview rotation: %s", err) end
+    end
+    if onLoad then
+        local ok, err = pcall(event.unregister, "load", onLoad)
+        if not ok then log:warn("Could not unregister preview load handler: %s", err) end
     end
 end
 
@@ -410,10 +707,13 @@ end
 ---The border element remains visible and retains its size, so the layout
 ---space is preserved. Any pending image callbacks are invalidated.
 function PreviewPane:clearPreview()
+    self:unregisterOffscreenScrollSync()
     -- Invalidate any pending image update callbacks
     self.updateVersion = self.updateVersion + 1
     self:stopRotation()
     self.nifElement = nil
+    self.offscreenPreview = nil
+    self.offscreenBacking = nil
     if self.previewBlock then
         self.previewBlock:destroyChildren()
     end
@@ -423,18 +723,26 @@ function PreviewPane:clearPreview()
     end
 end
 
----Destroy the preview pane
-function PreviewPane:destroy()
-    self:stopRotation()
-    -- Increment version to invalidate any pending image callbacks
+---Drop the pane's references without destroying its native children.
+function PreviewPane:releaseBorder(border)
+    if self.previewBorder ~= border then return end
+    self:unregisterOffscreenScrollSync()
     self.updateVersion = self.updateVersion + 1
+    self:stopRotation()
+    self.previewBorder = nil
+    self.previewBlock = nil
+    self.nifElement = nil
+    self.offscreenPreview = nil
+    self.offscreenBacking = nil
+    self.previewTexture = nil
+end
 
-    if self.previewBorder then
-        self.previewBorder:destroy()
-        self.previewBorder = nil
-        self.previewBlock = nil
-        self.nifElement = nil
-    end
+---Destroy the preview pane. A parent destroy invokes the same release hook.
+function PreviewPane:destroy()
+    local border = self.previewBorder
+    if not border then return end
+    self:releaseBorder(border)
+    border:destroy()
 end
 
 return PreviewPane
